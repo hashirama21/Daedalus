@@ -3,7 +3,7 @@
 add_library(daedalus_compiler_flags INTERFACE)
 add_library(daedalus::compiler_flags ALIAS daedalus_compiler_flags)
 
-# ─── Common warnings ─────────────────────────────────────────────────────────
+# Common warnings
 target_compile_options(daedalus_compiler_flags INTERFACE
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:
     -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor
@@ -16,21 +16,21 @@ target_compile_options(daedalus_compiler_flags INTERFACE
   >
 )
 
-# ─── Debug flags ─────────────────────────────────────────────────────────────
+# Debug flags
 target_compile_options(daedalus_compiler_flags INTERFACE
   $<$<AND:$<CXX_COMPILER_ID:GNU,Clang,AppleClang>,$<CONFIG:Debug>>:
     -O0 -g3 -fno-omit-frame-pointer
   >
 )
 
-# ─── Release flags ───────────────────────────────────────────────────────────
+# Release flags
 target_compile_options(daedalus_compiler_flags INTERFACE
   $<$<AND:$<CXX_COMPILER_ID:GNU,Clang,AppleClang>,$<CONFIG:Release>>:
     -O3 -DNDEBUG -march=native -funroll-loops
   >
 )
 
-# ─── SIMD ────────────────────────────────────────────────────────────────────
+# SIMD
 if(DAEDALUS_ENABLE_SIMD)
   include(CheckCXXCompilerFlag)
   check_cxx_compiler_flag("-mavx2"    COMPILER_SUPPORTS_AVX2)
@@ -50,7 +50,7 @@ if(DAEDALUS_ENABLE_SIMD)
   endif()
 endif()
 
-# ─── LTO ─────────────────────────────────────────────────────────────────────
+# LTO
 if(DAEDALUS_ENABLE_LTO)
   include(CheckIPOSupported)
   check_ipo_supported(RESULT lto_supported OUTPUT lto_error)
@@ -63,7 +63,7 @@ if(DAEDALUS_ENABLE_LTO)
   endif()
 endif()
 
-# ─── Sanitisers ──────────────────────────────────────────────────────────────
+# Sanitisers
 if(DAEDALUS_ENABLE_ASAN)
   target_compile_options(daedalus_compiler_flags INTERFACE -fsanitize=address -fno-omit-frame-pointer)
   target_link_options(daedalus_compiler_flags    INTERFACE -fsanitize=address)

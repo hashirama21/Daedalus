@@ -21,7 +21,6 @@ namespace daedalus::cpu {
 // Map: value_id → raw pointer (input or output buffer in the arena)
 using TensorBindings = std::unordered_map<graph::ValueId, void*>;
 
-// ── KernelRegistry ─────────────────────────────────────────────────────────
 class KernelRegistry {
 public:
     using Factory = std::function<std::unique_ptr<IKernel>()>;
@@ -54,7 +53,6 @@ private:
     std::unordered_map<graph::OpCode, Factory>       factories_;
 };
 
-// ── KernelRegistrar ────────────────────────────────────────────────────────
 template <typename K>
 struct KernelRegistrar {
     explicit KernelRegistrar(graph::OpCode op) {
@@ -65,7 +63,6 @@ struct KernelRegistrar {
 #define DAEDALUS_REGISTER_CPU_KERNEL(OpCode, KernelClass) \
     static ::daedalus::cpu::KernelRegistrar<KernelClass> _reg_##KernelClass{OpCode}
 
-// ── CpuBackend ─────────────────────────────────────────────────────────────
 class CpuBackend {
 public:
     CpuBackend();

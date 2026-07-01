@@ -3,7 +3,7 @@
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
-# ─── {fmt} ───────────────────────────────────────────────────────────────────
+# {fmt}
 FetchContent_Declare(
   fmt
   GIT_REPOSITORY https://github.com/fmtlib/fmt.git
@@ -12,7 +12,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(fmt)
 
-# ─── spdlog ──────────────────────────────────────────────────────────────────
+# spdlog
 FetchContent_Declare(
   spdlog
   GIT_REPOSITORY https://github.com/gabime/spdlog.git
@@ -22,7 +22,7 @@ FetchContent_Declare(
 set(SPDLOG_FMT_EXTERNAL ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(spdlog)
 
-# ─── GoogleTest ──────────────────────────────────────────────────────────────
+# GoogleTest
 if(DAEDALUS_BUILD_TESTS)
   FetchContent_Declare(
     googletest
@@ -35,7 +35,7 @@ if(DAEDALUS_BUILD_TESTS)
   FetchContent_MakeAvailable(googletest)
 endif()
 
-# ─── Google Benchmark ────────────────────────────────────────────────────────
+# Google Benchmark
 if(DAEDALUS_BUILD_BENCHMARKS)
   FetchContent_Declare(
     benchmark
@@ -48,7 +48,7 @@ if(DAEDALUS_BUILD_BENCHMARKS)
   FetchContent_MakeAvailable(benchmark)
 endif()
 
-# ─── nlohmann/json (for serialisation / config) ──────────────────────────────
+# nlohmann/json (serialisation / config)
 FetchContent_Declare(
   nlohmann_json
   GIT_REPOSITORY https://github.com/nlohmann/json.git
@@ -58,7 +58,7 @@ FetchContent_Declare(
 set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(nlohmann_json)
 
-# ─── OpenMP ──────────────────────────────────────────────────────────────────
+# OpenMP
 if(DAEDALUS_ENABLE_OPENMP)
   find_package(OpenMP QUIET)
   if(OpenMP_CXX_FOUND)
@@ -68,7 +68,7 @@ if(DAEDALUS_ENABLE_OPENMP)
   endif()
 endif()
 
-# ─── CUDA (optional) ─────────────────────────────────────────────────────────
+# CUDA (optional)
 if(DAEDALUS_ENABLE_CUDA)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -76,7 +76,7 @@ if(DAEDALUS_ENABLE_CUDA)
   message(STATUS "CUDA toolkit: ${CUDAToolkit_VERSION}")
 endif()
 
-# ─── Vulkan (optional) ───────────────────────────────────────────────────────
+# Vulkan (optional)
 if(DAEDALUS_ENABLE_VULKAN)
   find_package(Vulkan REQUIRED)
   message(STATUS "Vulkan: ${Vulkan_VERSION}")

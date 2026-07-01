@@ -1,5 +1,5 @@
 # cmake/DaedalusOptions.cmake
-# ─── User-facing build options ───────────────────────────────────────────────
+# User-facing build options
 
 option(DAEDALUS_BUILD_TESTS      "Build unit and integration tests"  ON)
 option(DAEDALUS_BUILD_BENCHMARKS "Build benchmarks"                  OFF)

@@ -28,7 +28,6 @@ public:
     [[nodiscard]] const std::string& name() const noexcept { return name_; }
     void set_name(std::string n) { name_ = std::move(n); }
 
-    // ── Value factory ─────────────────────────────────────────────────────────
     Value* create_value(std::string name = {}) {
         auto id = next_value_id_++;
         auto v  = std::make_unique<Value>(id, std::move(name));
@@ -37,7 +36,6 @@ public:
         return p;
     }
 
-    // ── Node factory ──────────────────────────────────────────────────────────
     Node* create_node(OpCode op, std::string name = {}) {
         auto id = next_node_id_++;
         auto n  = std::make_unique<Node>(id, op, std::move(name));
@@ -47,7 +45,6 @@ public:
         return p;
     }
 
-    // ── Graph I/O ─────────────────────────────────────────────────────────────
     void add_input (Value* v) { inputs_.push_back(v); }
     void add_output(Value* v) { v->mark_as_output(); outputs_.push_back(v); }
 
@@ -65,7 +62,6 @@ public:
         }
     }
 
-    // ── Node / Value access ───────────────────────────────────────────────────
     [[nodiscard]] const std::vector<std::unique_ptr<Node>>& nodes() const noexcept { return nodes_; }
     [[nodiscard]]       std::vector<std::unique_ptr<Node>>& nodes()       noexcept { return nodes_; }
 
@@ -75,8 +71,6 @@ public:
     [[nodiscard]] Value* find_value(ValueId id) const noexcept {
         auto it = values_.find(id); return it != values_.end() ? it->second.get() : nullptr;
     }
-
-    // ── Graph mutation API ────────────────────────────────────────────────────
 
     // Redirect every use of `old_val` as an input to `new_val`.
     // Preserves consumer lists on both values.
@@ -100,18 +94,15 @@ public:
         node->mark_dead();
     }
 
-    // ── Traversal ─────────────────────────────────────────────────────────────
     void for_each_node_postorder(std::function<void(Node*)> fn) const;
 
     // Returns nodes in topological order, or an error if the graph has a cycle.
     [[nodiscard]] core::Result<std::vector<Node*>> topological_order() const;
 
-    // ── Compaction ────────────────────────────────────────────────────────────
     // Removes dead nodes and orphaned Values not reachable from any live node,
     // graph input, or graph output (e.g. internal values after a fusion pass).
     void compact();
 
-    // ── Stats ─────────────────────────────────────────────────────────────────
     [[nodiscard]] std::size_t num_nodes()  const noexcept { return nodes_.size(); }
     [[nodiscard]] std::size_t num_values() const noexcept { return values_.size(); }
 
