@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }} / ${{ matrix.build_type }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+        build_type: [Debug, Release]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake ninja-build clang-18 libomp-18-dev
+          echo "CC=clang-18"  >> $GITHUB_ENV
+          echo "CXX=clang++-18" >> $GITHUB_ENV
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake ninja llvm
+          echo "CC=$(brew --prefix llvm)/bin/clang"   >> $GITHUB_ENV
+          echo "CXX=$(brew --prefix llvm)/bin/clang++" >> $GITHUB_ENV
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/DaedalusDependencies.cmake') }}
+          restore-keys: deps-${{ runner.os }}-
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DDAEDALUS_BUILD_TESTS=ON \
+            -DDAEDALUS_BUILD_EXAMPLES=ON \
+            -DDAEDALUS_BUILD_TOOLS=OFF \
+            -DDAEDALUS_BUILD_BENCHMARKS=OFF \
+            -DDAEDALUS_ENABLE_SIMD=OFF \
+            -DDAEDALUS_ENABLE_OPENMP=OFF
+
+      - name: Build
+        run: cmake --build build --parallel $(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+
+      - name: Test
+        working-directory: build
+        run: ctest --output-on-failure --parallel 4 -T test
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}-${{ matrix.build_type }}
+          path: build/Testing/
+
+  sanitizers:
+    name: ASan + UBSan (Linux Debug)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake ninja-build clang-18
+          echo "CC=clang-18"    >> $GITHUB_ENV
+          echo "CXX=clang++-18" >> $GITHUB_ENV
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: build-asan/_deps
+          key: deps-linux-asan-${{ hashFiles('cmake/DaedalusDependencies.cmake') }}
+
+      - name: Configure
+        run: |
+          cmake -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DDAEDALUS_BUILD_TESTS=ON \
+            -DDAEDALUS_BUILD_EXAMPLES=OFF \
+            -DDAEDALUS_BUILD_TOOLS=OFF \
+            -DDAEDALUS_ENABLE_SIMD=OFF \
+            -DDAEDALUS_ENABLE_OPENMP=OFF \
+            -DDAEDALUS_ENABLE_ASAN=ON
+
+      - name: Build
+        run: cmake --build build-asan --parallel $(nproc)
+
+      - name: Test
+        working-directory: build-asan
+        run: |
+          export ASAN_OPTIONS=detect_leaks=1:abort_on_error=1
+          export UBSAN_OPTIONS=print_stacktrace=1:abort_on_error=1
+          ctest --output-on-failure --parallel 1 -T test
+
+  clang-tidy:
+    name: clang-tidy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake ninja-build clang-18 clang-tidy-18
+          echo "CC=clang-18"    >> $GITHUB_ENV
+          echo "CXX=clang++-18" >> $GITHUB_ENV
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: build-tidy/_deps
+          key: deps-linux-tidy-${{ hashFiles('cmake/DaedalusDependencies.cmake') }}
+
+      - name: Configure (export compile commands)
+        run: |
+          cmake -B build-tidy -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DDAEDALUS_BUILD_TESTS=OFF \
+            -DDAEDALUS_BUILD_EXAMPLES=OFF \
+            -DDAEDALUS_BUILD_TOOLS=OFF \
+            -DDAEDALUS_ENABLE_SIMD=OFF \
+            -DDAEDALUS_ENABLE_OPENMP=OFF
+
+      - name: Fetch dependencies (needed for headers)
+        run: cmake --build build-tidy --target daedalus_core --parallel $(nproc) || true
+
+      - name: Run clang-tidy
+        run: |
+          find src -name "*.cpp" | xargs \
+            clang-tidy-18 -p build-tidy \
+              --config-file=.clang-tidy \
+              --warnings-as-errors='*' \
+              2>&1 | tee clang-tidy.log
+          [ ${PIPESTATUS[1]} -eq 0 ]
+
+      - name: Upload tidy log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clang-tidy-log
+          path: clang-tidy.log
