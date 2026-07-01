@@ -1,0 +1,27 @@
+# cmake/DaedalusOptions.cmake
+# ─── User-facing build options ───────────────────────────────────────────────
+
+option(DAEDALUS_BUILD_TESTS      "Build unit and integration tests"  ON)
+option(DAEDALUS_BUILD_BENCHMARKS "Build benchmarks"                  OFF)
+option(DAEDALUS_BUILD_EXAMPLES   "Build example programs"            ON)
+option(DAEDALUS_BUILD_TOOLS      "Build CLI tools"                   ON)
+option(DAEDALUS_ENABLE_CUDA      "Enable CUDA backend"               OFF)
+option(DAEDALUS_ENABLE_VULKAN    "Enable Vulkan backend"             OFF)
+option(DAEDALUS_ENABLE_SIMD      "Enable SIMD optimisations"         ON)
+option(DAEDALUS_ENABLE_OPENMP    "Enable OpenMP parallelism"         ON)
+option(DAEDALUS_ENABLE_LTO       "Enable link-time optimisation"     OFF)
+option(DAEDALUS_ENABLE_ASAN      "Enable AddressSanitizer"           OFF)
+option(DAEDALUS_ENABLE_TSAN      "Enable ThreadSanitizer"            OFF)
+option(DAEDALUS_ENABLE_UBSAN     "Enable UBSanitizer"                OFF)
+
+message(STATUS "──────────────────────────────────────────")
+message(STATUS "  Daedalus ${PROJECT_VERSION}")
+message(STATUS "  Build type    : ${CMAKE_BUILD_TYPE}")
+message(STATUS "  C++ standard  : ${CMAKE_CXX_STANDARD}")
+message(STATUS "  Tests         : ${DAEDALUS_BUILD_TESTS}")
+message(STATUS "  Examples      : ${DAEDALUS_BUILD_EXAMPLES}")
+message(STATUS "  CUDA          : ${DAEDALUS_ENABLE_CUDA}")
+message(STATUS "  SIMD          : ${DAEDALUS_ENABLE_SIMD}")
+message(STATUS "  OpenMP        : ${DAEDALUS_ENABLE_OPENMP}")
+message(STATUS "  LTO           : ${DAEDALUS_ENABLE_LTO}")
+message(STATUS "──────────────────────────────────────────")
