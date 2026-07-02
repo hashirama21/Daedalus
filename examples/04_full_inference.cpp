@@ -54,7 +54,6 @@ int main() {
     SessionOptions opts;
     opts.optimise        = true;
     opts.enable_profiler = true;
-    opts.arena_size_bytes = 1 * 1024 * 1024;
 
     InferenceSession session{opts};
     session.set_graph(build_mlp());
@@ -83,7 +82,8 @@ int main() {
 
     st = session.run(inputs, outputs);
     if (!st.is_ok()) {
-        DAEDALUS_LOG_WARN("Run returned: {} (expected for stub kernel path)", st.message());
+        DAEDALUS_LOG_ERROR("Run failed: {}", st.message());
+        return 1;
     }
 
     std::cout << "\nOutput shape: " << outputs[0].shape().to_string() << "\n";

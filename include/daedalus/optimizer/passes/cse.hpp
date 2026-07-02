@@ -10,8 +10,11 @@
 #include "daedalus/optimizer/pass.hpp"
 #include "daedalus/core/logger.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <map>
-#include <sstream>
+#include <string>
+#include <vector>
 
 namespace daedalus::optimizer::passes {
 
@@ -53,22 +56,51 @@ public:
     }
 
 private:
+    // Attribute keys are sorted (unordered_map iteration order is not
+    // deterministic) and floats are serialised bit-exactly via bit_cast.
     static std::string make_key(const graph::Node& node) {
-        std::ostringstream oss;
-        oss << to_string(node.op()) << "|";
-        for (auto* v : node.inputs()) oss << v->id() << ",";
-        oss << "|";
-        // Include attribute hash (simplified: just concat key/value pairs)
-        for (auto& [k, attr] : node.attrs()) {
-            oss << k << "=";
-            std::visit([&](auto&& v) {
-                using T = std::decay_t<decltype(v)>;
-                if constexpr (std::is_arithmetic_v<T>) oss << v;
-                else if constexpr (std::is_same_v<T, std::string>) oss << v;
-            }, attr.raw());
-            oss << ";";
+        std::string key{to_string(node.op())};
+        key += '|';
+        for (auto* v : node.inputs()) { key += std::to_string(v->id()); key += ','; }
+        key += '|';
+
+        std::vector<const std::pair<const std::string, graph::Attribute>*> attrs;
+        attrs.reserve(node.attrs().size());
+        for (const auto& kv : node.attrs()) attrs.push_back(&kv);
+        std::ranges::sort(attrs, {}, [](const auto* kv) -> const std::string& {
+            return kv->first;
+        });
+
+        for (const auto* kv : attrs) {
+            key += kv->first;
+            key += '=';
+            append_value(key, kv->second.raw());
+            key += ';';
         }
-        return oss.str();
+        return key;
+    }
+
+    static void append_value(std::string& out, const graph::AttributeValue& value) {
+        std::visit([&out](const auto& v) {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, float>) {
+                out += 'f'; out += std::to_string(std::bit_cast<uint32_t>(v));
+            } else if constexpr (std::is_same_v<T, double>) {
+                out += 'd'; out += std::to_string(std::bit_cast<uint64_t>(v));
+            } else if constexpr (std::is_same_v<T, int64_t>) {
+                out += 'i'; out += std::to_string(v);
+            } else if constexpr (std::is_same_v<T, bool>) {
+                out += v ? "b1" : "b0";
+            } else if constexpr (std::is_same_v<T, std::string>) {
+                out += 's'; out += v;
+            } else if constexpr (std::is_same_v<T, std::vector<int64_t>>) {
+                out += 'I';
+                for (auto e : v) { out += std::to_string(e); out += ','; }
+            } else if constexpr (std::is_same_v<T, std::vector<float>>) {
+                out += 'F';
+                for (auto e : v) { out += std::to_string(std::bit_cast<uint32_t>(e)); out += ','; }
+            }
+        }, value);
     }
 };
 

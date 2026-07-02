@@ -19,32 +19,45 @@ CpuBackend::CpuBackend() {
     static std::once_flag registered;
     std::call_once(registered, [] {
         auto& reg = KernelRegistry::instance();
+        std::size_t count = 0;
+        auto add = [&reg, &count](graph::OpCode op, auto factory) {
+            reg.register_kernel(op, std::move(factory));
+            ++count;
+        };
 
-        reg.register_kernel(graph::OpCode::Add,     [] { return std::make_unique<kernels::AddKernel>(); });
-        reg.register_kernel(graph::OpCode::Sub,     [] { return std::make_unique<kernels::AddKernel>(); });
-        reg.register_kernel(graph::OpCode::Relu,    [] { return std::make_unique<kernels::ReluKernel>(); });
-        reg.register_kernel(graph::OpCode::Relu6,   [] { return std::make_unique<kernels::ReluKernel>(); });
-        reg.register_kernel(graph::OpCode::Sigmoid, [] { return std::make_unique<kernels::SigmoidKernel>(); });
-        reg.register_kernel(graph::OpCode::Tanh,    [] { return std::make_unique<kernels::SigmoidKernel>(); });
+        add(graph::OpCode::Add,     [] { return std::make_unique<kernels::AddKernel>(); });
+        add(graph::OpCode::Sub,     [] { return std::make_unique<kernels::SubKernel>(); });
+        add(graph::OpCode::Mul,     [] { return std::make_unique<kernels::MulKernel>(); });
+        add(graph::OpCode::Div,     [] { return std::make_unique<kernels::DivKernel>(); });
+        add(graph::OpCode::Neg,     [] { return std::make_unique<kernels::NegKernel>(); });
+        add(graph::OpCode::Abs,     [] { return std::make_unique<kernels::AbsKernel>(); });
+        add(graph::OpCode::Sqrt,    [] { return std::make_unique<kernels::SqrtKernel>(); });
+        add(graph::OpCode::Exp,     [] { return std::make_unique<kernels::ExpKernel>(); });
+        add(graph::OpCode::Log,     [] { return std::make_unique<kernels::LogKernel>(); });
 
-        reg.register_kernel(graph::OpCode::MatMul,     [] { return std::make_unique<kernels::NaiveMatMulKernel>(); });
-        reg.register_kernel(graph::OpCode::Gemm,       [] { return std::make_unique<kernels::NaiveMatMulKernel>(); });
+        add(graph::OpCode::Relu,    [] { return std::make_unique<kernels::ReluKernel>(); });
+        add(graph::OpCode::Relu6,   [] { return std::make_unique<kernels::Relu6Kernel>(); });
+        add(graph::OpCode::Sigmoid, [] { return std::make_unique<kernels::SigmoidKernel>(); });
+        add(graph::OpCode::Tanh,    [] { return std::make_unique<kernels::TanhKernel>(); });
 
-        reg.register_kernel(graph::OpCode::Softmax,    [] { return std::make_unique<kernels::SoftmaxKernel>(); });
-        reg.register_kernel(graph::OpCode::LogSoftmax, [] { return std::make_unique<kernels::SoftmaxKernel>(); });
+        add(graph::OpCode::MatMul,  [] { return std::make_unique<kernels::NaiveMatMulKernel>(); });
+        add(graph::OpCode::Gemm,    [] { return std::make_unique<kernels::GemmKernel>(); });
 
-        reg.register_kernel(graph::OpCode::Conv,    [] { return std::make_unique<kernels::Conv2dKernel>(); });
+        add(graph::OpCode::Softmax,    [] { return std::make_unique<kernels::SoftmaxKernel>(); });
+        add(graph::OpCode::LogSoftmax, [] { return std::make_unique<kernels::LogSoftmaxKernel>(); });
 
-        reg.register_kernel(graph::OpCode::MaxPool,       [] { return std::make_unique<kernels::MaxPool2dKernel>(); });
-        reg.register_kernel(graph::OpCode::AvgPool,       [] { return std::make_unique<kernels::AvgPool2dKernel>(); });
-        reg.register_kernel(graph::OpCode::GlobalAvgPool, [] { return std::make_unique<kernels::GlobalAvgPoolKernel>(); });
+        add(graph::OpCode::Conv,    [] { return std::make_unique<kernels::Conv2dKernel>(); });
 
-        reg.register_kernel(graph::OpCode::ReduceSum,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Sum,  "cpu::ReduceSum");  });
-        reg.register_kernel(graph::OpCode::ReduceMean, [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Mean, "cpu::ReduceMean"); });
-        reg.register_kernel(graph::OpCode::ReduceMax,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Max,  "cpu::ReduceMax");  });
-        reg.register_kernel(graph::OpCode::ReduceMin,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Min,  "cpu::ReduceMin");  });
+        add(graph::OpCode::MaxPool,       [] { return std::make_unique<kernels::MaxPool2dKernel>(); });
+        add(graph::OpCode::AvgPool,       [] { return std::make_unique<kernels::AvgPool2dKernel>(); });
+        add(graph::OpCode::GlobalAvgPool, [] { return std::make_unique<kernels::GlobalAvgPoolKernel>(); });
 
-        DAEDALUS_LOG_INFO("[CpuBackend] 19 kernels registered");
+        add(graph::OpCode::ReduceSum,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Sum,  "cpu::ReduceSum");  });
+        add(graph::OpCode::ReduceMean, [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Mean, "cpu::ReduceMean"); });
+        add(graph::OpCode::ReduceMax,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Max,  "cpu::ReduceMax");  });
+        add(graph::OpCode::ReduceMin,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Min,  "cpu::ReduceMin");  });
+
+        DAEDALUS_LOG_INFO("[CpuBackend] {} kernels registered", count);
     });
 }
 

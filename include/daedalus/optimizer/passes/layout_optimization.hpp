@@ -1,9 +1,9 @@
 #pragma once
 
 // daedalus/optimizer/passes/layout_optimization.hpp
-// Transforms tensor layouts (e.g., NCHW → NHWC) across the graph
-// to match the target backend's preferred memory format.
-// Inserts Transpose nodes at the boundaries when needed.
+// Rewrites layout metadata (e.g., NCHW → NHWC) on spatial ops.
+// Opt-in pass, NOT in the default session pipeline: it does not yet insert
+// the Transpose nodes needed to make the data match the metadata.
 
 #include "daedalus/optimizer/pass.hpp"
 #include "daedalus/core/logger.hpp"

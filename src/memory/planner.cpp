@@ -25,12 +25,16 @@ MemoryPlanner::compute_lifetimes(
     std::unordered_map<graph::ValueId, Lifetime> lifetimes;
     lifetimes.reserve(graph.num_values());
 
+    // Values backed by constant data (weights, folded scalars) are bound
+    // directly to their storage and never receive an arena slot.
     for (uint32_t step = 0; step < static_cast<uint32_t>(topo_order.size()); ++step) {
         auto* node = topo_order[step];
         for (auto* v : node->inputs()) {
+            if (v->has_constant_data()) continue;
             lifetimes[v->id()].last_use = std::max(lifetimes[v->id()].last_use, step);
         }
         for (auto* v : node->outputs()) {
+            if (v->has_constant_data()) continue;
             // std::min: first visit sets first_use; later visits (same value,
             // different node) are impossible in SSA but safe to handle.
             lifetimes[v->id()].first_use =
@@ -42,7 +46,8 @@ MemoryPlanner::compute_lifetimes(
     // Graph outputs must stay alive past the last computation step.
     const uint32_t end = static_cast<uint32_t>(topo_order.size());
     for (auto* v : graph.outputs())
-        lifetimes[v->id()].last_use = end;
+        if (!v->has_constant_data())
+            lifetimes[v->id()].last_use = end;
 
     // Values with no producer (graph inputs) are live from step 0.
     for (auto& [id, lt] : lifetimes) {

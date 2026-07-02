@@ -25,13 +25,19 @@ int main() {
         return v;
     };
 
-    auto* x  = mk("x",  {1, 3, 224, 224});
-    auto* c1  = mk("c1", {1, 64, 112, 112});
-    auto* bn1 = mk("bn1",{1, 64, 112, 112});
-    auto* r1  = mk("r1", {1, 64, 112, 112});
-    auto* dead= mk("dead",{1, 64, 112, 112});
+    auto* x    = mk("x",  {1, 3, 224, 224});
+    auto* c1   = mk("c1", {1, 64, 112, 112});
+    auto* bn1  = mk("bn1",{1, 64, 112, 112});
+    auto* r1   = mk("r1", {1, 64, 112, 112});
+    auto* dead = mk("dead",{1, 64, 112, 112});
+    auto* scale = mk("scale", {64});
+    auto* bias  = mk("bias",  {64});
+    auto* mean  = mk("mean",  {64});
+    auto* var   = mk("var",   {64});
 
     g->add_input(x);
+    g->add_input(scale); g->add_input(bias);
+    g->add_input(mean);  g->add_input(var);
 
     auto wire = [](Node* n, std::initializer_list<Value*> ins, Value* out) {
         for (auto* v : ins) { n->add_input(v); v->add_consumer(n); }
@@ -44,7 +50,7 @@ int main() {
     auto* n_dead = g->create_node(OpCode::Relu,      "dead_relu");
 
     wire(n_conv, {x},  c1);
-    wire(n_bn,   {c1}, bn1);
+    wire(n_bn,   {c1, scale, bias, mean, var}, bn1);
     wire(n_relu, {bn1},r1);
     wire(n_dead, {c1}, dead);  // dead: no consumer that reaches output
 

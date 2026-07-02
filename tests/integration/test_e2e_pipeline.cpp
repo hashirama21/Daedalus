@@ -1,6 +1,6 @@
 // tests/integration/test_e2e_pipeline.cpp
-// End-to-end test: build a graph manually, run the full pipeline
-// (optimise → memory plan → schedule → execute stub).
+// End-to-end tests: build a graph, run the full pipeline
+// (optimise → memory plan → schedule → execute) and verify numerics.
 
 #include "daedalus/graph/graph.hpp"
 #include "daedalus/optimizer/passes/dead_node_elimination.hpp"
@@ -11,35 +11,77 @@
 #include "daedalus/runtime/session.hpp"
 
 #include <gtest/gtest.h>
+#include <cmath>
+#include <cstring>
 
 using namespace daedalus;
 using namespace daedalus::graph;
 
-static std::unique_ptr<Graph> relu_chain(int depth) {
+namespace {
+
+Value* make_value(Graph& g, const std::string& name,
+                  std::initializer_list<int64_t> dims) {
+    auto* v = g.create_value(name);
+    v->set_type({core::DataType::Float32, core::DataType::Float32,
+                 core::Shape(dims), core::Layout::Linear});
+    return v;
+}
+
+Value* make_weight(Graph& g, const std::string& name,
+                   std::initializer_list<int64_t> dims,
+                   std::initializer_list<float> data) {
+    auto* v = make_value(g, name, dims);
+    std::vector<std::byte> bytes(data.size() * sizeof(float));
+    std::memcpy(bytes.data(), data.begin(), bytes.size());
+    v->set_constant_data(std::move(bytes));
+    auto* c = g.create_node(OpCode::Constant, "const_" + name);
+    c->add_output(v);
+    v->set_producer(c);
+    return v;
+}
+
+void connect(Node* n, std::initializer_list<Value*> ins, Value* out) {
+    for (auto* v : ins) { n->add_input(v); v->add_consumer(n); }
+    n->add_output(out);
+    out->set_producer(n);
+}
+
+std::unique_ptr<Graph> relu_chain(int depth) {
     auto g = std::make_unique<Graph>("relu_chain_" + std::to_string(depth));
-
-    auto mk = [&](const char* nm, std::initializer_list<int64_t> dims) {
-        auto* v = g->create_value(nm);
-        v->set_type({core::DataType::Float32, core::DataType::Float32,
-                     core::Shape(dims), core::Layout::Linear});
-        return v;
-    };
-
-    auto* prev = mk("input", {1, 128});
+    auto* prev = make_value(*g, "input", {1, 128});
     g->add_input(prev);
-
     for (int i = 0; i < depth; ++i) {
-        auto name = "v" + std::to_string(i);
-        auto* out = mk(name.c_str(), {1, 128});
+        auto* out = make_value(*g, "v" + std::to_string(i), {1, 128});
         auto* n   = g->create_node(OpCode::Relu, "relu" + std::to_string(i));
-        n->add_input(prev); n->add_output(out);
-        out->set_producer(n); prev->add_consumer(n);
+        connect(n, {prev}, out);
         prev = out;
     }
-
     g->add_output(prev);
     return g;
 }
+
+// x[1,2] -> MatMul(W1) -> Relu -> MatMul(W2) -> Softmax -> out[1,2]
+// W1 = I, W2 = [[1,2],[3,4]].
+std::unique_ptr<Graph> build_mlp() {
+    auto g = std::make_unique<Graph>("mlp");
+    auto* x   = make_value(*g, "x", {1, 2});
+    auto* w1  = make_weight(*g, "W1", {2, 2}, {1.f, 0.f, 0.f, 1.f});
+    auto* w2  = make_weight(*g, "W2", {2, 2}, {1.f, 2.f, 3.f, 4.f});
+    auto* mm1 = make_value(*g, "mm1", {1, 2});
+    auto* rl  = make_value(*g, "relu", {1, 2});
+    auto* mm2 = make_value(*g, "mm2", {1, 2});
+    auto* out = make_value(*g, "out", {1, 2});
+
+    g->add_input(x);
+    connect(g->create_node(OpCode::MatMul,  "matmul1"), {x, w1},  mm1);
+    connect(g->create_node(OpCode::Relu,    "relu1"),   {mm1},    rl);
+    connect(g->create_node(OpCode::MatMul,  "matmul2"), {rl, w2}, mm2);
+    connect(g->create_node(OpCode::Softmax, "softmax"), {mm2},    out);
+    g->add_output(out);
+    return g;
+}
+
+} // namespace
 
 TEST(E2E, OptimisationPipelineRuns) {
     auto g = relu_chain(4);
@@ -75,21 +117,39 @@ TEST(E2E, SessionSetGraphAndOptimise) {
     EXPECT_TRUE(status.is_ok()) << status.message();
 }
 
-TEST(E2E, FullPipeline_NoRealExecution) {
-    // Smoke: build → optimise → run with empty spans (no tensor data).
-    // run() returns InvalidArgument because no input tensors are provided,
-    // which is expected and acceptable for this pipeline smoke test.
-    runtime::SessionOptions opts;
-    opts.optimise        = true;
-    opts.enable_profiler = false;
-
-    runtime::InferenceSession session{opts};
+TEST(E2E, WrongInputCountIsRejected) {
+    runtime::InferenceSession session;
     session.set_graph(relu_chain(2));
-    ASSERT_TRUE(session.optimise().is_ok());
 
     auto status = session.run({}, {});
-    EXPECT_TRUE(status.is_ok()
-             || status.code() == core::StatusCode::UnsupportedOp
-             || status.code() == core::StatusCode::InvalidArgument
-             || status.code() == core::StatusCode::InternalError);
+    EXPECT_EQ(status.code(), core::StatusCode::InvalidArgument);
+}
+
+TEST(E2E, MlpInferenceProducesExpectedValues) {
+    runtime::SessionOptions opts;
+    opts.optimise = true;
+
+    runtime::InferenceSession session{opts};
+    session.set_graph(build_mlp());
+    ASSERT_TRUE(session.optimise().is_ok());
+
+    runtime::Tensor x(core::Shape{1, 2}, core::DataType::Float32);
+    x.data_as<float>()[0] = 1.f;
+    x.data_as<float>()[1] = -2.f;
+    runtime::Tensor out(core::Shape{1, 2}, core::DataType::Float32);
+
+    auto st = session.run(x, out);
+    ASSERT_TRUE(st.is_ok()) << st.message();
+
+    // mm1 = [1,-2] -> relu = [1,0] -> mm2 = [1,2] -> softmax([1,2])
+    const float e1 = std::exp(1.f), e2 = std::exp(2.f);
+    const float* p = out.data_as<float>();
+    EXPECT_NEAR(p[0], e1 / (e1 + e2), 1e-5f);
+    EXPECT_NEAR(p[1], e2 / (e1 + e2), 1e-5f);
+
+    // Second run must reuse the prepared plan and produce identical results.
+    runtime::Tensor out2(core::Shape{1, 2}, core::DataType::Float32);
+    ASSERT_TRUE(session.run(x, out2).is_ok());
+    EXPECT_FLOAT_EQ(out2.data_as<float>()[0], p[0]);
+    EXPECT_FLOAT_EQ(out2.data_as<float>()[1], p[1]);
 }

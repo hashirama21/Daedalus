@@ -8,7 +8,8 @@ function(daedalus_test name)
       GTest::gtest_main
       GTest::gmock
   )
-  gtest_discover_tests(${name})
+  # Generous timeout: first-launch discovery can be slowed by AV scanning.
+  gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
 endfunction()
 
 daedalus_test(test_shape)
@@ -30,4 +31,4 @@ daedalus_test(test_parser)
 
 add_executable(test_e2e_pipeline integration/test_e2e_pipeline.cpp)
 target_link_libraries(test_e2e_pipeline PRIVATE daedalus::daedalus GTest::gtest_main)
-gtest_discover_tests(test_e2e_pipeline)
+gtest_discover_tests(test_e2e_pipeline DISCOVERY_TIMEOUT 60)

@@ -40,13 +40,17 @@ if(DAEDALUS_ENABLE_SIMD)
     target_compile_options(daedalus_compiler_flags INTERFACE
       $<$<CONFIG:Release,RelWithDebInfo>:-mavx2 -mfma>
     )
-    target_compile_definitions(daedalus_compiler_flags INTERFACE DAEDALUS_HAVE_AVX2)
+    target_compile_definitions(daedalus_compiler_flags INTERFACE
+      $<$<CONFIG:Release,RelWithDebInfo>:DAEDALUS_HAVE_AVX2>
+    )
   endif()
   if(COMPILER_SUPPORTS_AVX512)
     target_compile_options(daedalus_compiler_flags INTERFACE
       $<$<CONFIG:Release,RelWithDebInfo>:-mavx512f>
     )
-    target_compile_definitions(daedalus_compiler_flags INTERFACE DAEDALUS_HAVE_AVX512)
+    target_compile_definitions(daedalus_compiler_flags INTERFACE
+      $<$<CONFIG:Release,RelWithDebInfo>:DAEDALUS_HAVE_AVX512>
+    )
   endif()
 endif()
 

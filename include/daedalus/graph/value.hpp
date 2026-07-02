@@ -6,7 +6,9 @@
 #include "daedalus/core/types.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -68,6 +70,17 @@ public:
     [[nodiscard]] bool is_graph_output() const noexcept { return is_output_; }
     void mark_as_output(bool v = true)  { is_output_ = v; }
 
+    // Weight/initializer bytes owned by the value (e.g. ONNX initializers).
+    // Constant values are bound directly to this storage at inference time
+    // instead of receiving an arena slot.
+    void set_constant_data(std::vector<std::byte> data) { const_data_ = std::move(data); }
+    [[nodiscard]] bool has_constant_data() const noexcept { return const_data_.has_value(); }
+    [[nodiscard]] std::byte*       constant_data()       noexcept { return const_data_->data(); }
+    [[nodiscard]] const std::byte* constant_data() const noexcept { return const_data_->data(); }
+    [[nodiscard]] std::size_t constant_data_size() const noexcept {
+        return const_data_ ? const_data_->size() : 0;
+    }
+
     [[nodiscard]] std::string debug_string() const {
         return "%" + (name_.empty() ? std::to_string(id_) : name_) + ":" + type_.to_string();
     }
@@ -79,6 +92,7 @@ private:
     Node*              producer_  = nullptr;
     std::vector<Node*> consumers_;
     bool               is_output_ = false;
+    std::optional<std::vector<std::byte>> const_data_;
 };
 
 } // namespace daedalus::graph

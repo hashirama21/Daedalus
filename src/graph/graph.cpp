@@ -69,6 +69,15 @@ void Graph::for_each_node_postorder(std::function<void(Node*)> fn) const {
 //          (e.g. intermediate values left dangling after a fusion pass).
 
 void Graph::compact() {
+    // Detach dead nodes from producer/consumer lists before destroying them,
+    // otherwise surviving Values keep dangling Node pointers.
+    for (auto& n : nodes_) {
+        if (!n->is_dead()) continue;
+        for (auto* v : n->inputs())  v->remove_consumer(n.get());
+        for (auto* v : n->outputs())
+            if (v->producer() == n.get()) v->set_producer(nullptr);
+    }
+
     auto it = std::remove_if(nodes_.begin(), nodes_.end(),
         [](const std::unique_ptr<Node>& n) { return n->is_dead(); });
     nodes_.erase(it, nodes_.end());

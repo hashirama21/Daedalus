@@ -21,7 +21,6 @@ public:
         for (auto* node : topo) {
             if (node->is_dead()) continue;
 
-            // --- Transpose(Transpose(x)) -> x --------------------------------
             if (node->op() == graph::OpCode::Transpose) {
                 if (node->inputs().size() == 1 && node->outputs().size() == 1) {
                     auto* inp = node->input(0);

@@ -8,7 +8,9 @@
 #include "daedalus/core/logger.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <unordered_map>
+#include <vector>
 
 namespace daedalus::optimizer::passes {
 
@@ -72,6 +74,10 @@ public:
             const_out->set_type(node->output(0)->type());
             const_out->set_producer(const_node);
             const_node->add_output(const_out);
+
+            std::vector<std::byte> bytes(sizeof(float));
+            std::memcpy(bytes.data(), &*folded, sizeof(float));
+            const_out->set_constant_data(std::move(bytes));
 
             graph.replace_all_uses(node->output(0), const_out);
             node->mark_dead();

@@ -5,6 +5,9 @@
 
 namespace daedalus::scheduler {
 
+// Constant nodes carry pre-materialised data and are bound directly by the
+// runtime; they never appear as execution steps.
+
 core::Result<ExecutionPlan>
 TopologicalScheduler::schedule(graph::Graph& graph) {
     DAEDALUS_ASSIGN_OR_RETURN(topo, graph.topological_order());
@@ -14,6 +17,7 @@ TopologicalScheduler::schedule(graph::Graph& graph) {
     plan.steps.reserve(topo.size());
 
     for (uint32_t i = 0; auto* node : topo) {
+        if (node->op() == graph::OpCode::Constant) continue;
         node->set_schedule_order(i++);
         plan.steps.push_back({node, 0, false});
     }
@@ -43,6 +47,7 @@ ParallelScheduler::schedule(graph::Graph& graph) {
     plan.steps.reserve(topo.size());
 
     for (uint32_t i = 0; auto* node : topo) {
+        if (node->op() == graph::OpCode::Constant) continue;
         node->set_schedule_order(i++);
         uint32_t stream = levels[node] % num_streams_;
         plan.steps.push_back({node, stream, stream != 0});

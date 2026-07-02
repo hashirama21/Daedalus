@@ -1,14 +1,13 @@
 #pragma once
 // daedalus/optimizer/passes/bn_fold.hpp
-// Folds BatchNorm parameters into the preceding Conv weights at inference time.
-//
-// BatchNorm: y = gamma * (x - mean) / sqrt(var + eps) + beta
-// Conv+BN fusion (weight absorption):
+// Folds BatchNorm into the preceding Conv:
 //   W_fused[k] = W[k] * gamma[k] / sqrt(var[k] + eps)
 //   b_fused[k] = beta[k] - mean[k] * gamma[k] / sqrt(var[k] + eps)
-//
-// This produces a plain Conv node with absorbed BN - no runtime BN needed.
-// Requires that Conv weights are Constant nodes (inference-time folding only).
+// The Conv node keeps the BN parameters as extra inputs
+// (x, w, [b], scale, bias, mean, var) plus attrs has_folded_bn/bn_epsilon;
+// the weight absorption itself must be applied by a kernel at prepare() time.
+// Opt-in pass: the CPU Conv kernel does not apply the fold yet, so it is
+// NOT part of the default session pipeline.
 
 #include "daedalus/optimizer/pass.hpp"
 #include "daedalus/core/logger.hpp"
@@ -27,29 +26,32 @@ public:
             if (node->is_dead()) continue;
             if (node->op() != graph::OpCode::BatchNorm) continue;
             if (node->inputs().size() < 5) continue; // x, scale, bias, mean, var
+            if (node->outputs().size() != 1) continue;
+            if (node->has_attr("has_folded_bn")) continue;
 
             auto* x_val = node->input(0);
             auto* conv  = x_val->producer();
-            if (!conv || conv->op() != graph::OpCode::Conv) continue;
-            if (x_val->consumers().size() != 1) continue; // BN must be sole consumer
+            if (!conv || conv->is_dead() || conv->op() != graph::OpCode::Conv) continue;
+            if (conv->outputs().size() != 1) continue;
+            if (x_val->consumers().size() != 1 || x_val->is_graph_output()) continue;
 
             DAEDALUS_LOG_DEBUG("[BNFold] Folding BN {} into Conv {}", node->id(), conv->id());
 
-            // Mark the BN node as dead; wire Conv output directly to BN output.
-            // Weight absorption happens at runtime when weights are materialized.
-            // For now: store the BN parameters as attributes on the Conv node,
-            // to be applied by the kernel during its first execution (lazy fold).
-            if (node->inputs().size() > 1) conv->set_attr("bn_scale_id", static_cast<int64_t>(node->input(1)->id()));
-            if (node->inputs().size() > 2) conv->set_attr("bn_bias_id",  static_cast<int64_t>(node->input(2)->id()));
-            if (node->inputs().size() > 3) conv->set_attr("bn_mean_id",  static_cast<int64_t>(node->input(3)->id()));
-            if (node->inputs().size() > 4) conv->set_attr("bn_var_id",   static_cast<int64_t>(node->input(4)->id()));
-            if (node->has_attr("epsilon")) conv->set_attr("bn_epsilon", node->attr<float>("epsilon"));
+            for (std::size_t i = 1; i < node->inputs().size(); ++i) {
+                auto* param = node->input(i);
+                param->remove_consumer(node);
+                conv->add_input(param);
+                param->add_consumer(conv);
+            }
+            if (node->has_attr("epsilon"))
+                conv->set_attr("bn_epsilon", node->attr<float>("epsilon"));
             conv->set_attr("has_folded_bn", true);
 
-            // Rewire: Conv now produces what BN used to produce
             auto* bn_out = node->output(0);
             conv->outputs()[0] = bn_out;
             bn_out->set_producer(conv);
+            x_val->set_producer(nullptr);
+            x_val->remove_consumer(node);
 
             node->mark_dead();
             ++result.nodes_fused;

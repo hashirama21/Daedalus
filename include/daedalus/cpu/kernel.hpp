@@ -38,6 +38,10 @@ public:
     // Called every inference pass - must be allocation-free.
     [[nodiscard]] virtual core::Status execute(const KernelContext& ctx) = 0;
 
+    // Arena scratch bytes needed by execute(); sized into the arena beyond
+    // the planned-tensor prefix.
+    [[nodiscard]] virtual std::size_t scratch_bytes(const graph::Node&) const { return 0; }
+
     // Estimated FLOPs for kernel selection heuristics.
     [[nodiscard]] virtual double estimated_flops(const graph::Node& node) const { return 0.0; }
 };

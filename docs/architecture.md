@@ -96,7 +96,8 @@ and the pipeline loops until no pass makes changes (fixpoint iteration).
 Result: zero dynamic allocations during inference.
 
 ### Arena allocator
-One `aligned_alloc` of `arena_size_bytes` at session creation.
+One aligned allocation (`operator new` + `std::align_val_t`) sized exactly
+from the memory plan, performed in `prepare()`.
 All intermediate buffers are sub-allocated with bump-pointer O(1) allocation.
 `reset()` brings the pointer back to zero - no `free()` calls during inference.
 

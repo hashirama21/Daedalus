@@ -36,12 +36,7 @@ ShapeInferenceEngine::infer_node(const graph::Node& node,
 
 core::Status ShapeInferenceEngine::infer(graph::Graph& graph) {
     DAEDALUS_LOG_INFO("[ShapeInference] Running on graph '{}'", graph.name());
-    auto topo_r = graph.topological_order();
-    if (!topo_r.is_ok()) {
-        DAEDALUS_LOG_WARN("[ShapeInference] {}", topo_r.status().message());
-        return core::Status::make_ok();  // non-fatal: skip inference on cyclic sub-graphs
-    }
-    auto& topo = topo_r.value();
+    DAEDALUS_ASSIGN_OR_RETURN(topo, graph.topological_order());
 
     for (auto* node : topo) {
         if (node->is_dead()) continue;

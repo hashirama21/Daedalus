@@ -7,11 +7,12 @@
 
 #include "daedalus/core/status.hpp"
 
+#include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <cassert>
 #include <new>
 
 namespace daedalus::memory {
@@ -23,17 +24,15 @@ public:
     static constexpr std::size_t kDefaultAlignment = 64;  // cache-line aligned
 
     explicit ArenaAllocator(std::size_t capacity)
-        : capacity_(capacity)
+        : capacity_(align_up(capacity, kDefaultAlignment))
     {
-        // Allocate aligned memory.
         storage_ = static_cast<std::byte*>(
-            std::aligned_alloc(kDefaultAlignment, capacity));
-        if (!storage_) throw std::bad_alloc{};
-        std::memset(storage_, 0, capacity);
+            ::operator new(capacity_, std::align_val_t{kDefaultAlignment}));
+        std::memset(storage_, 0, capacity_);
     }
 
     ~ArenaAllocator() {
-        std::free(storage_);
+        ::operator delete(storage_, std::align_val_t{kDefaultAlignment});
     }
 
     // Non-copyable, movable.
@@ -41,8 +40,17 @@ public:
     ArenaAllocator& operator=(const ArenaAllocator&) = delete;
 
     ArenaAllocator(ArenaAllocator&& other) noexcept
-        : storage_(other.storage_), capacity_(other.capacity_), offset_(other.offset_) {
+        : storage_(other.storage_), capacity_(other.capacity_),
+          reserved_(other.reserved_), offset_(other.offset_) {
         other.storage_ = nullptr;
+    }
+
+    // Reserves the first `bytes` of the arena for externally-placed buffers
+    // (memory-plan offsets accessed via at()). allocate() and reset() never
+    // touch this prefix, so kernel scratch cannot overwrite planned tensors.
+    void reserve_prefix(std::size_t bytes) noexcept {
+        reserved_ = std::min(align_up(bytes, kDefaultAlignment), capacity_);
+        offset_   = std::max(offset_, reserved_);
     }
 
     // - Allocation -
@@ -67,7 +75,7 @@ public:
 
     // - Reset (without freeing the backing store) -
     void reset() noexcept {
-        offset_     = 0;
+        offset_     = reserved_;
         num_allocs_ = 0;
     }
 
@@ -90,6 +98,7 @@ private:
 
     std::byte*  storage_    = nullptr;
     std::size_t capacity_   = 0;
+    std::size_t reserved_   = 0;
     std::size_t offset_     = 0;
     std::size_t num_allocs_ = 0;
 };

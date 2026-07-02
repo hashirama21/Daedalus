@@ -5,13 +5,10 @@
 #include "daedalus/analysis/shape_inference.hpp"
 #include "daedalus/core/logger.hpp"
 #include "daedalus/optimizer/passes/algebraic_simplification.hpp"
-#include "daedalus/optimizer/passes/bn_fold.hpp"
 #include "daedalus/optimizer/passes/constant_folding.hpp"
-#include "daedalus/optimizer/passes/conv_bn_relu_fusion.hpp"
 #include "daedalus/optimizer/passes/cse.hpp"
 #include "daedalus/optimizer/passes/dead_node_elimination.hpp"
 #include "daedalus/optimizer/passes/identity_elimination.hpp"
-#include "daedalus/optimizer/passes/layout_optimization.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -54,16 +51,15 @@ core::Status InferenceSession::optimise() {
     DAEDALUS_RETURN_IF_ERROR(shape_engine.infer(*graph_));
 
     DAEDALUS_LOG_INFO("[Session] Optimisation pipeline");
+    // Semantics-preserving passes only. BatchNormFold, ConvBnReluFusion and
+    // LayoutOptimization stay opt-in: no kernel consumes their output yet.
     optimizer::PassPipeline pipeline("default");
     pipeline
         .add<optimizer::passes::ConstantFoldingPass>()
         .add<optimizer::passes::IdentityEliminationPass>()
         .add<optimizer::passes::AlgebraicSimplificationPass>()
         .add<optimizer::passes::CSEPass>()
-        .add<optimizer::passes::BatchNormFoldPass>()
-        .add<optimizer::passes::ConvBnReluFusionPass>()
-        .add<optimizer::passes::DeadNodeEliminationPass>()
-        .add<optimizer::passes::LayoutOptimizationPass>(core::Layout::NHWC);
+        .add<optimizer::passes::DeadNodeEliminationPass>();
 
     DAEDALUS_ASSIGN_OR_RETURN(stats, pipeline.run_to_fixpoint(*graph_));
 
@@ -77,16 +73,35 @@ core::Status InferenceSession::prepare() {
     if (prepared_) return core::Status::make_ok();
     if (!graph_)   return core::Status::invalid_argument("No graph loaded");
 
+    // Constant values are bound directly to their data; a Constant without
+    // data would silently feed zeros to downstream kernels.
+    for (const auto& n : graph_->nodes()) {
+        if (n->is_dead() || n->op() != graph::OpCode::Constant) continue;
+        for (auto* v : n->outputs())
+            if (!v->has_constant_data())
+                return core::Status::invalid_argument(
+                    "Constant value '" + v->name() + "' has no materialised data");
+    }
+
     DAEDALUS_LOG_INFO("[Session] Memory planning");
     memory::MemoryPlanner planner;
     DAEDALUS_ASSIGN_OR_RETURN(mp, planner.plan(*graph_));
     memory_plan_ = std::move(mp);
 
-    // Create the arena sized exactly to the plan (minimum 64 bytes for alignment).
-    const std::size_t arena_bytes = std::max(memory_plan_.total_bytes, std::size_t{64});
-    DAEDALUS_LOG_INFO("[Session] Arena: {} bytes ({} allocations)",
-        arena_bytes, memory_plan_.allocations.size());
+    // Kernel scratch (e.g. Conv im2col) lives past the planned-tensor prefix.
+    std::size_t scratch = 0;
+    for (const auto& n : graph_->nodes()) {
+        if (n->is_dead() || n->op() == graph::OpCode::Constant) continue;
+        if (auto k = cpu::KernelRegistry::instance().create(n->op()))
+            scratch = std::max(scratch, k->scratch_bytes(*n));
+    }
+
+    const std::size_t arena_bytes =
+        std::max(memory_plan_.total_bytes + scratch, std::size_t{64});
+    DAEDALUS_LOG_INFO("[Session] Arena: {} bytes ({} allocations, {} scratch)",
+        arena_bytes, memory_plan_.allocations.size(), scratch);
     arena_ = std::make_unique<memory::ArenaAllocator>(arena_bytes);
+    arena_->reserve_prefix(memory_plan_.total_bytes);
 
     DAEDALUS_LOG_INFO("[Session] Scheduling");
     scheduler::TopologicalScheduler sched;
@@ -114,6 +129,14 @@ cpu::TensorBindings InferenceSession::build_bindings(
             bindings[alloc.value_id] = arena_->at(alloc.offset);
     }
 
+    // Constants (weights, folded scalars) are bound to their own storage.
+    for (const auto& n : graph_->nodes()) {
+        if (n->is_dead() || n->op() != graph::OpCode::Constant) continue;
+        for (auto* v : n->outputs())
+            if (v->has_constant_data())
+                bindings[v->id()] = v->constant_data();
+    }
+
     // Override graph inputs with the caller's pointers (no memcpy needed).
     const auto& graph_inputs = graph_->inputs();
     for (std::size_t i = 0; i < inputs.size() && i < graph_inputs.size(); ++i)
@@ -129,6 +152,14 @@ cpu::TensorBindings InferenceSession::build_bindings(
 
 core::Status InferenceSession::run(std::span<Tensor> inputs, std::span<Tensor> outputs) {
     if (!graph_) return core::Status::invalid_argument("No graph loaded");
+    if (inputs.size() != graph_->inputs().size())
+        return core::Status::invalid_argument(
+            "run: expected " + std::to_string(graph_->inputs().size()) +
+            " inputs, got " + std::to_string(inputs.size()));
+    if (outputs.size() != graph_->outputs().size())
+        return core::Status::invalid_argument(
+            "run: expected " + std::to_string(graph_->outputs().size()) +
+            " outputs, got " + std::to_string(outputs.size()));
     DAEDALUS_RETURN_IF_ERROR(prepare());
 
     if (opts_.enable_profiler) profiler_.reset();

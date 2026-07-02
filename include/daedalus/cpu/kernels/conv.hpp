@@ -134,6 +134,16 @@ public:
         return core::Status::make_ok();
     }
 
+    [[nodiscard]] std::size_t scratch_bytes(const graph::Node& node) const override {
+        if (node.inputs().size() < 2 || node.outputs().empty()) return 0;
+        const auto& in  = node.input(0)->shape();
+        const auto& wt  = node.input(1)->shape();
+        const auto& out = node.output(0)->shape();
+        if (in.rank() < 4 || wt.rank() < 4 || out.rank() < 4) return 0;
+        if (!in.fully_static() || !wt.fully_static() || !out.fully_static()) return 0;
+        return static_cast<std::size_t>(in[1] * wt[2] * wt[3] * out[2] * out[3]) * sizeof(float);
+    }
+
     [[nodiscard]] double estimated_flops(const graph::Node& node) const override {
         const auto& in = node.input(0)->shape();
         const auto& wt = node.input(1)->shape();

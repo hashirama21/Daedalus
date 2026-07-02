@@ -29,10 +29,10 @@ flowchart TD
         IE["IdentityElimination"]
         AS["AlgebraicSimplification"]
         CSE["CSE"]
-        BNF["BatchNormFold"]
-        FUS["ConvBnReluFusion"]
         DNE["DeadNodeElimination"]
-        LO["LayoutOptimization"]
+        BNF["BatchNormFold (opt-in)"]
+        FUS["ConvBnReluFusion (opt-in)"]
+        LO["LayoutOptimization (opt-in)"]
     end
 
     SI --> Opt
@@ -107,9 +107,9 @@ ctest --test-dir build --output-on-failure
 
 **SSA IR.** Every `Value` has exactly one producer `Node`. Graph mutations (`replace_all_uses`, `bypass_node`) maintain this invariant, making transformations composable and safe.
 
-**Pass pipeline.** Each optimisation implements `Pass::run(Graph&) → Result<PassResult>`. A `PassPipeline` runs all passes to fixpoint, following the MLIR/LLVM model. New passes require no changes to existing code.
+**Pass pipeline.** Each optimisation implements `Pass::run(Graph&) → Result<PassResult>`. A `PassPipeline` runs all passes to fixpoint, following the MLIR/LLVM model. The default session pipeline only contains semantics-preserving passes (ConstantFolding, IdentityElimination, AlgebraicSimplification, CSE, DeadNodeElimination). BatchNormFold, ConvBnReluFusion and LayoutOptimization are opt-in until the kernels that consume their output land.
 
-**Memory planning.** Lifetime analysis computes `[first_use, last_use]` per value in one topological sweep. Buffer slots are assigned via O(n log n) interval graph coloring (sorted sweep + min-heap). Slots are then packed into a contiguous arena with 64-byte alignment. Result: zero dynamic allocations at inference time.
+**Memory planning.** Lifetime analysis computes `[first_use, last_use]` per value in one topological sweep. Buffer slots are assigned via O(n log n) interval graph coloring (sorted sweep + min-heap). Slots are then packed into a contiguous arena with 64-byte alignment. Constant values (weights) are bound directly to their own storage and never receive an arena slot; kernel scratch (e.g. Conv im2col) is reserved past the planned prefix so it can never overwrite planned tensors. Result: zero dynamic allocations at inference time.
 
 **Kernel registry.** `KernelRegistry` is a thread-safe singleton (Factory pattern, `std::call_once` registration). New kernels are added without touching existing dispatch code (Open/Closed Principle).
 
@@ -120,13 +120,17 @@ ctest --test-dir build --output-on-failure
 - [x] SSA IR graph with cycle-detecting topological sort
 - [x] Graph mutation API (`replace_all_uses`, `bypass_node`, `replace_input`)
 - [x] O(n log n) interval graph coloring memory planner
-- [x] Pass pipeline + 8 built-in passes
+- [x] Pass pipeline (5 default + 3 opt-in passes)
 - [x] CPU backend with thread-safe kernel registry
-- [x] Prototype ONNX parser (hand-rolled protobuf, no generated code)
-- [ ] Full ONNX opset coverage (protobuf / flatbuffers)
-- [ ] Tensor constant evaluator (real constant folding for weights)
+- [x] ONNX parser: nodes, attributes, initializer weights (`raw_data` + typed arrays), bounds-checked wire reader
+- [x] End-to-end numeric inference (MLP: MatMul/Relu/Softmax, verified in tests)
+- [ ] Elementwise broadcasting (binary ops currently require identical shapes)
+- [ ] Batched MatMul (rank > 2)
+- [ ] Full ONNX opset coverage (Reshape, Transpose, Concat… kernels)
+- [ ] Tensor constant evaluator (constant folding beyond scalars)
+- [ ] BN fold / Conv+BN+Relu fusion kernels (passes exist, opt-in)
 - [ ] Layout transpose insertion / removal pass
-- [ ] Conv kernel (Direct, Winograd, im2col+GEMM)
+- [ ] Multi-threaded execution (`num_threads` is plumbed but kernels are single-threaded)
 - [ ] CUDA backend (cuBLAS, cuDNN + custom kernels)
 - [ ] INT8 quantisation pass (PTQ with calibration)
 - [ ] JIT code generation for hot sub-graphs

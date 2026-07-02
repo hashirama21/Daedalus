@@ -6,34 +6,48 @@
 #include "daedalus/memory/arena.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
-#include <numeric>
 
 using namespace daedalus;
 using namespace daedalus::cpu;
 using namespace daedalus::cpu::kernels;
 
-// Build a minimal node+graph for kernel testing
+namespace {
+
+graph::Value* make_value(graph::Graph& g, const char* name,
+                         std::initializer_list<int64_t> dims) {
+    auto* v = g.create_value(name);
+    v->set_type({core::DataType::Float32, core::DataType::Float32,
+                 core::Shape(dims), core::Layout::Linear});
+    return v;
+}
+
 struct KernelFixture {
     std::unique_ptr<graph::Graph> g;
     graph::Node* node = nullptr;
     memory::ArenaAllocator arena{4 * 1024 * 1024};
 
-    void setup(graph::OpCode op, std::initializer_list<int64_t> shape) {
+    void setup(graph::OpCode op, std::size_t num_inputs,
+               std::initializer_list<int64_t> shape) {
         g = std::make_unique<graph::Graph>("test");
-        auto* v = g->create_value("out");
-        v->set_type({core::DataType::Float32, core::DataType::Float32,
-                     core::Shape(shape), core::Layout::Linear});
         node = g->create_node(op, "n");
-        node->add_output(v);
-        v->set_producer(node);
+        for (std::size_t i = 0; i < num_inputs; ++i) {
+            auto* in = make_value(*g, ("in" + std::to_string(i)).c_str(), shape);
+            node->add_input(in);
+            in->add_consumer(node);
+        }
+        auto* out = make_value(*g, "out", shape);
+        node->add_output(out);
+        out->set_producer(node);
     }
 };
 
+} // namespace
+
 TEST(ReluKernel, PositivePassthrough) {
     KernelFixture fx;
-    fx.setup(graph::OpCode::Relu, {4});
+    fx.setup(graph::OpCode::Relu, 1, {4});
     float in[]  = {-2.f, -1.f, 0.f, 3.f};
-    float out[] = {0.f, 0.f, 0.f, 0.f};
+    float out[4] = {};
     const void* ip = in; void* op = out;
     KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
     ReluKernel k;
@@ -44,9 +58,23 @@ TEST(ReluKernel, PositivePassthrough) {
     EXPECT_FLOAT_EQ(out[3], 3.f);
 }
 
+TEST(Relu6Kernel, ClampsAtSix) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Relu6, 1, {3});
+    float in[]  = {-1.f, 3.f, 7.f};
+    float out[3] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    Relu6Kernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 0.f);
+    EXPECT_FLOAT_EQ(out[1], 3.f);
+    EXPECT_FLOAT_EQ(out[2], 6.f);
+}
+
 TEST(AddKernel, ElementwiseSum) {
     KernelFixture fx;
-    fx.setup(graph::OpCode::Add, {4});
+    fx.setup(graph::OpCode::Add, 2, {4});
     float a[] = {1.f, 2.f, 3.f, 4.f};
     float b[] = {10.f, 20.f, 30.f, 40.f};
     float out[4] = {};
@@ -58,25 +86,71 @@ TEST(AddKernel, ElementwiseSum) {
     EXPECT_FLOAT_EQ(out[3], 44.f);
 }
 
+TEST(SubKernel, ElementwiseDifference) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Sub, 2, {2});
+    float a[] = {5.f, 3.f};
+    float b[] = {2.f, 1.f};
+    float out[2] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=fx.node, .arena=&fx.arena};
+    SubKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 3.f);
+    EXPECT_FLOAT_EQ(out[1], 2.f);
+}
+
+TEST(MulKernel, ElementwiseProduct) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Mul, 2, {2});
+    float a[] = {3.f, -2.f};
+    float b[] = {4.f, 5.f};
+    float out[2] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=fx.node, .arena=&fx.arena};
+    MulKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 12.f);
+    EXPECT_FLOAT_EQ(out[1], -10.f);
+}
+
+TEST(TanhKernel, MatchesStdTanh) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Tanh, 1, {3});
+    float in[]  = {-1.f, 0.f, 1.f};
+    float out[3] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    TanhKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_NEAR(out[0], std::tanh(-1.f), 1e-6f);
+    EXPECT_FLOAT_EQ(out[1], 0.f);
+    EXPECT_NEAR(out[2], std::tanh(1.f), 1e-6f);
+}
+
+TEST(BinaryKernel, ShapeMismatchFails) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Add, 2, {4});
+    fx.node->input(1)->type().shape = core::Shape{3};
+    float a[4] = {}, b[3] = {}, out[4] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=fx.node, .arena=&fx.arena};
+    AddKernel k;
+    auto st = k.execute(ctx);
+    EXPECT_EQ(st.code(), core::StatusCode::ShapeError);
+}
+
 TEST(MatMulKernel, Identity2x2) {
-    // [2,2] x [2,2] = [2,2]
-    auto g = std::make_unique<graph::Graph>("mm");
-    auto mk = [&](const char* nm, std::initializer_list<int64_t> d) {
-        auto* v = g->create_value(nm);
-        v->set_type({core::DataType::Float32, core::DataType::Float32,
-                     core::Shape(d), core::Layout::Linear});
-        return v;
-    };
-    auto* a   = mk("a", {2, 2});
-    auto* b   = mk("b", {2, 2});
-    auto* out = mk("out", {2, 2});
-    g->add_input(a); g->add_input(b);
-    auto* n = g->create_node(graph::OpCode::MatMul, "mm");
+    graph::Graph g("mm");
+    auto* a   = make_value(g, "a", {2, 2});
+    auto* b   = make_value(g, "b", {2, 2});
+    auto* out = make_value(g, "out", {2, 2});
+    auto* n = g.create_node(graph::OpCode::MatMul, "mm");
     n->add_input(a); n->add_input(b); n->add_output(out);
     out->set_producer(n); a->add_consumer(n); b->add_consumer(n);
 
     memory::ArenaAllocator arena{1024};
-    float A[] = {1,0, 0,1};  // Identity
+    float A[] = {1,0, 0,1};
     float B[] = {3,4, 5,6};
     float C[4] = {};
     const void* ips[] = {A, B}; void* ops[] = {C};
@@ -89,18 +163,107 @@ TEST(MatMulKernel, Identity2x2) {
     EXPECT_FLOAT_EQ(C[3], 6.f);
 }
 
+TEST(MatMulKernel, InnerDimensionMismatchFails) {
+    graph::Graph g("mm");
+    auto* a   = make_value(g, "a", {2, 3});
+    auto* b   = make_value(g, "b", {2, 2});
+    auto* out = make_value(g, "out", {2, 2});
+    auto* n = g.create_node(graph::OpCode::MatMul, "mm");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n);
+
+    memory::ArenaAllocator arena{1024};
+    float A[6] = {}, B[4] = {}, C[4] = {};
+    const void* ips[] = {A, B}; void* ops[] = {C};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    NaiveMatMulKernel k;
+    EXPECT_EQ(k.execute(ctx).code(), core::StatusCode::ShapeError);
+}
+
+TEST(MatMulKernel, BatchedIsUnimplemented) {
+    graph::Graph g("mm");
+    auto* a   = make_value(g, "a", {2, 2, 2});
+    auto* b   = make_value(g, "b", {2, 2, 2});
+    auto* out = make_value(g, "out", {2, 2, 2});
+    auto* n = g.create_node(graph::OpCode::MatMul, "mm");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n);
+
+    memory::ArenaAllocator arena{1024};
+    float A[8] = {}, B[8] = {}, C[8] = {};
+    const void* ips[] = {A, B}; void* ops[] = {C};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    NaiveMatMulKernel k;
+    EXPECT_EQ(k.execute(ctx).code(), core::StatusCode::Unimplemented);
+}
+
+TEST(GemmKernel, AlphaBetaTransBBias) {
+    graph::Graph g("gemm");
+    auto* a   = make_value(g, "a", {2, 3});
+    auto* b   = make_value(g, "b", {2, 3});
+    auto* c   = make_value(g, "c", {2});
+    auto* out = make_value(g, "out", {2, 2});
+    auto* n = g.create_node(graph::OpCode::Gemm, "gemm");
+    n->add_input(a); n->add_input(b); n->add_input(c); n->add_output(out);
+    out->set_producer(n);
+    n->set_attr("alpha", 2.0f);
+    n->set_attr("beta", 3.0f);
+    n->set_attr("transB", int64_t{1});
+
+    memory::ArenaAllocator arena{1024};
+    float A[] = {1,2,3, 4,5,6};
+    float B[] = {1,0,1, 0,1,0};
+    float C[] = {1,-1};
+    float Y[4] = {};
+    const void* ips[] = {A, B, C}; void* ops[] = {Y};
+    KernelContext ctx{.inputs={ips,3}, .outputs={ops,1}, .node=n, .arena=&arena};
+    GemmKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    // alpha*A*B^T = 2*[[4,2],[10,5]]; beta*C = [3,-3] broadcast per row
+    EXPECT_FLOAT_EQ(Y[0], 11.f);
+    EXPECT_FLOAT_EQ(Y[1], 1.f);
+    EXPECT_FLOAT_EQ(Y[2], 23.f);
+    EXPECT_FLOAT_EQ(Y[3], 7.f);
+}
+
 TEST(SoftmaxKernel, SumsToOne) {
     KernelFixture fx;
-    fx.setup(graph::OpCode::Softmax, {1, 4});
+    fx.setup(graph::OpCode::Softmax, 1, {1, 4});
     float in[]  = {1.f, 2.f, 3.f, 4.f};
-    float out[] = {0.f, 0.f, 0.f, 0.f};
+    float out[4] = {};
     const void* ip = in; void* op = out;
     KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
     SoftmaxKernel k;
     ASSERT_TRUE(k.execute(ctx).is_ok());
     float sum = out[0]+out[1]+out[2]+out[3];
     EXPECT_NEAR(sum, 1.f, 1e-5f);
-    // Largest input -> largest output
     EXPECT_GT(out[3], out[2]);
     EXPECT_GT(out[2], out[1]);
+}
+
+TEST(LogSoftmaxKernel, MatchesReference) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::LogSoftmax, 1, {1, 3});
+    float in[]  = {1.f, 2.f, 3.f};
+    float out[3] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    LogSoftmaxKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+
+    const float log_sum = std::log(std::exp(1.f) + std::exp(2.f) + std::exp(3.f));
+    EXPECT_NEAR(out[0], 1.f - log_sum, 1e-5f);
+    EXPECT_NEAR(out[1], 2.f - log_sum, 1e-5f);
+    EXPECT_NEAR(out[2], 3.f - log_sum, 1e-5f);
+}
+
+TEST(SoftmaxKernel, NonLastAxisIsUnimplemented) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Softmax, 1, {2, 3});
+    fx.node->set_attr("axis", int64_t{0});
+    float in[6] = {}, out[6] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    SoftmaxKernel k;
+    EXPECT_EQ(k.execute(ctx).code(), core::StatusCode::Unimplemented);
 }
