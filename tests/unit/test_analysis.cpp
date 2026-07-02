@@ -57,6 +57,50 @@ TEST(ShapeInference, PropagatesThrough) {
     EXPECT_EQ(relu_out->shape()[1], 256);
 }
 
+TEST(ShapeInference, BroadcastAdd) {
+    auto g = std::make_unique<Graph>("bcast");
+    auto mk = [&](const char* nm, Shape s) {
+        auto* v = g->create_value(nm);
+        v->set_type({DataType::Float32, DataType::Float32, std::move(s), Layout::Linear});
+        return v;
+    };
+    auto* a   = mk("a", Shape{2, 1});
+    auto* b   = mk("b", Shape{1, 3});
+    auto* out = mk("out", Shape{});
+    g->add_input(a); g->add_input(b);
+
+    auto* n = g->create_node(OpCode::Add, "add");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n); a->add_consumer(n); b->add_consumer(n);
+    g->add_output(out);
+
+    analysis::ShapeInferenceEngine eng;
+    ASSERT_TRUE(eng.infer(*g).is_ok());
+    EXPECT_EQ(out->shape(), Shape({2, 3}));
+}
+
+TEST(ShapeInference, BatchedMatMul) {
+    auto g = std::make_unique<Graph>("bmm");
+    auto mk = [&](const char* nm, Shape s) {
+        auto* v = g->create_value(nm);
+        v->set_type({DataType::Float32, DataType::Float32, std::move(s), Layout::Linear});
+        return v;
+    };
+    auto* a   = mk("a", Shape{5, 2, 3});
+    auto* b   = mk("b", Shape{3, 4});
+    auto* out = mk("out", Shape{});
+    g->add_input(a); g->add_input(b);
+
+    auto* n = g->create_node(OpCode::MatMul, "mm");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n); a->add_consumer(n); b->add_consumer(n);
+    g->add_output(out);
+
+    analysis::ShapeInferenceEngine eng;
+    ASSERT_TRUE(eng.infer(*g).is_ok());
+    EXPECT_EQ(out->shape(), Shape({5, 2, 4}));
+}
+
 TEST(ShapeInference, ReshapeAttribute) {
     auto g = std::make_unique<Graph>("reshape_test");
     auto* x = g->create_value("x");

@@ -1,13 +1,16 @@
 #pragma once
 
 // daedalus/cpu/kernels/matmul.hpp
-// Cache-blocked GEMM kernels. 2-D operands only: batched MatMul returns
-// Unimplemented. Future: BLIS micro-kernel or OpenBLAS.
+// Cache-blocked GEMM kernels. MatMul supports rank >= 2 with NumPy-style
+// broadcasting of the batch dimensions; 1-D operands return Unimplemented.
+// Future: BLIS micro-kernel or OpenBLAS.
 
 #include "daedalus/cpu/kernel.hpp"
+#include "daedalus/cpu/kernels/broadcast.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include <span>
 #include <string>
 
 namespace daedalus::cpu::kernels {
@@ -39,11 +42,17 @@ inline void gemm_accumulate(const float* A, const float* B, float* C,
 } // namespace detail
 
 // - NaiveMatMulKernel -
-// C = A * B  where A:[M,K], B:[K,N], C:[M,N]
+// C = A * B for A:[..., M, K], B:[..., K, N], C:[batch-broadcast..., M, N].
+// The batch dimensions iterate through a BroadcastPlan whose element unit
+// is one matrix; each batch entry runs the cache-blocked GEMM.
 
 class NaiveMatMulKernel final : public IKernel {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return "cpu::NaiveMatMul"; }
+
+    [[nodiscard]] core::Status prepare(const graph::Node& node) override {
+        return build_plan(node);
+    }
 
     [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
         if (ctx.inputs.size() < 2 || ctx.outputs.empty())
@@ -51,44 +60,84 @@ public:
         if (!ctx.node || ctx.node->inputs().size() < 2 || ctx.node->outputs().empty())
             return core::Status::invalid_argument("MatMul: node arity mismatch");
 
-        const auto& shA = ctx.node->input(0)->shape();
-        const auto& shB = ctx.node->input(1)->shape();
-        const auto& shC = ctx.node->output(0)->shape();
-        if (shA.rank() != 2 || shB.rank() != 2)
-            return core::Status::unimplemented(
-                "MatMul: only 2-D operands are supported (batched MatMul not implemented), got " +
-                shA.to_string() + " x " + shB.to_string());
-        if (!shA.fully_static() || !shB.fully_static() || !shC.fully_static())
-            return core::Status::shape_error("MatMul: dynamic shape at runtime");
-        if (shA[1] != shB[0])
-            return core::Status::shape_error(
-                "MatMul: inner dimensions do not match: " + shA.to_string() +
-                " x " + shB.to_string());
-        if (shC.rank() != 2 || shC[0] != shA[0] || shC[1] != shB[1])
-            return core::Status::shape_error(
-                "MatMul: output shape " + shC.to_string() + " != [" +
-                std::to_string(shA[0]) + ", " + std::to_string(shB[1]) + "]");
+        if (plan_.empty())
+            DAEDALUS_RETURN_IF_ERROR(build_plan(*ctx.node));
 
         const auto* A = static_cast<const float*>(ctx.inputs[0]);
         const auto* B = static_cast<const float*>(ctx.inputs[1]);
         auto*       C = static_cast<float*>(ctx.outputs[0]);
 
-        const auto M = static_cast<std::size_t>(shA[0]);
-        const auto K = static_cast<std::size_t>(shA[1]);
-        const auto N = static_cast<std::size_t>(shB[1]);
+        const std::size_t mat_a = M_ * K_;
+        const std::size_t mat_b = K_ * N_;
+        const std::size_t mat_c = M_ * N_;
 
-        std::memset(C, 0, M * N * sizeof(float));
-        detail::gemm_accumulate(A, B, C, M, K, N);
+        std::memset(C, 0, plan_.total * mat_c * sizeof(float));
+        plan_.for_each_span(
+            [&](std::size_t oo, std::size_t oa, std::size_t ob,
+                std::size_t count, std::size_t sa, std::size_t sb) {
+                for (std::size_t j = 0; j < count; ++j)
+                    detail::gemm_accumulate(A + (oa + j * sa) * mat_a,
+                                            B + (ob + j * sb) * mat_b,
+                                            C + (oo + j) * mat_c,
+                                            M_, K_, N_);
+            });
         return core::Status::make_ok();
     }
 
     [[nodiscard]] double estimated_flops(const graph::Node& node) const override {
         const auto& shA = node.input(0)->shape();
-        const auto& shB = node.input(1)->shape();
-        if (shA.rank() != 2 || shB.rank() != 2) return 0.0;
-        return 2.0 * static_cast<double>(shA[0]) * static_cast<double>(shA[1]) *
-               static_cast<double>(shB[1]);  // 2 FLOPs per MAC
+        const auto& shC = node.output(0)->shape();
+        if (shA.rank() < 2 || shC.rank() < 2) return 0.0;
+        auto out_elems = shC.num_elements();
+        if (!out_elems) return 0.0;
+        // 2 FLOPs per MAC: 2 * (batches * M * N) * K
+        return 2.0 * static_cast<double>(*out_elems) *
+               static_cast<double>(shA[shA.rank() - 1]);
     }
+
+private:
+    [[nodiscard]] core::Status build_plan(const graph::Node& node) {
+        if (node.inputs().size() < 2 || node.outputs().empty())
+            return core::Status::invalid_argument("MatMul: node arity mismatch");
+
+        const auto& shA = node.input(0)->shape();
+        const auto& shB = node.input(1)->shape();
+        const auto& shC = node.output(0)->shape();
+        if (shA.rank() < 2 || shB.rank() < 2)
+            return core::Status::unimplemented(
+                "MatMul: 1-D operands not implemented, got " +
+                shA.to_string() + " x " + shB.to_string());
+        if (!shA.fully_static() || !shB.fully_static() || !shC.fully_static())
+            return core::Status::shape_error("MatMul: dynamic shape at runtime");
+        if (shA[shA.rank() - 1] != shB[shB.rank() - 2])
+            return core::Status::shape_error(
+                "MatMul: inner dimensions do not match: " + shA.to_string() +
+                " x " + shB.to_string());
+
+        M_ = static_cast<std::size_t>(shA[shA.rank() - 2]);
+        K_ = static_cast<std::size_t>(shA[shA.rank() - 1]);
+        N_ = static_cast<std::size_t>(shB[shB.rank() - 1]);
+
+        const std::size_t batch_rank = std::max(shA.rank(), shB.rank()) - 2;
+        if (shC.rank() != batch_rank + 2 ||
+            static_cast<std::size_t>(shC[shC.rank() - 2]) != M_ ||
+            static_cast<std::size_t>(shC[shC.rank() - 1]) != N_)
+            return core::Status::shape_error(
+                "MatMul: output shape " + shC.to_string() + " does not match " +
+                shA.to_string() + " x " + shB.to_string());
+
+        const core::Shape a_batch(std::span(shA.dims()).first(shA.rank() - 2));
+        const core::Shape b_batch(std::span(shB.dims()).first(shB.rank() - 2));
+        const core::Shape c_batch(std::span(shC.dims()).first(batch_rank));
+
+        DAEDALUS_ASSIGN_OR_RETURN(plan,
+            BroadcastPlan::make(a_batch, b_batch, c_batch, "MatMul"));
+        plan_ = std::move(plan);
+        return core::Status::make_ok();
+    }
+
+    BroadcastPlan plan_;
+    std::size_t   M_ = 0, K_ = 0, N_ = 0;
 };
 
 // - GemmKernel -

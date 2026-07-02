@@ -2,9 +2,11 @@
 
 // daedalus/cpu/kernels/elementwise.hpp
 // Reference (scalar) + SIMD-accelerated elementwise kernels.
-// Broadcasting is not implemented: shape mismatches fail with ShapeError.
+// Binary ops support ONNX multidirectional broadcasting via a precomputed
+// BroadcastPlan; incompatible shapes fail with ShapeError.
 
 #include "daedalus/cpu/kernel.hpp"
+#include "daedalus/cpu/kernels/broadcast.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -59,25 +61,99 @@ class BinaryElementwiseKernel final : public IKernel {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return Op::kName; }
 
+    [[nodiscard]] core::Status prepare(const graph::Node& node) override {
+        return build_plan(node);
+    }
+
     [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
-        DAEDALUS_ASSIGN_OR_RETURN(n, detail::elementwise_size(ctx, 2, Op::kName));
+        if (ctx.inputs.size() < 2 || ctx.outputs.empty())
+            return core::Status::invalid_argument(
+                std::string(Op::kName) + ": expected 2 inputs, 1 output");
+        if (!ctx.node || ctx.node->inputs().size() < 2 || ctx.node->outputs().empty())
+            return core::Status::invalid_argument(
+                std::string(Op::kName) + ": node arity does not match kernel arity");
+
+        const auto& node      = *ctx.node;
+        const auto& out_shape = node.output(0)->shape();
+        auto ne = out_shape.num_elements();
+        if (!ne)
+            return core::Status::shape_error(
+                std::string(Op::kName) + ": dynamic shape at runtime");
 
         const auto* a   = static_cast<const float*>(ctx.inputs[0]);
         const auto* b   = static_cast<const float*>(ctx.inputs[1]);
         auto*       out = static_cast<float*>(ctx.outputs[0]);
 
-        std::size_t i = 0;
-#ifdef DAEDALUS_HAVE_AVX2
-        if constexpr (detail::HasAvx2Binary<Op>) {
-            for (const std::size_t simd_n = n & ~std::size_t{7}; i < simd_n; i += 8) {
-                _mm256_storeu_ps(out + i,
-                    Op::apply(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
-            }
+        if (node.input(0)->shape() == out_shape && node.input(1)->shape() == out_shape) {
+            apply_span(a, 1, b, 1, out, *ne);
+            return core::Status::make_ok();
         }
-#endif
-        for (; i < n; ++i) out[i] = Op::apply(a[i], b[i]);
+
+        if (plan_.empty())
+            DAEDALUS_RETURN_IF_ERROR(build_plan(node));
+
+        plan_.for_each_span(
+            [a, b, out](std::size_t oo, std::size_t oa, std::size_t ob,
+                        std::size_t n, std::size_t sa, std::size_t sb) {
+                apply_span(a + oa, sa, b + ob, sb, out + oo, n);
+            });
         return core::Status::make_ok();
     }
+
+private:
+    [[nodiscard]] core::Status build_plan(const graph::Node& node) {
+        if (node.inputs().size() < 2 || node.outputs().empty())
+            return core::Status::invalid_argument(
+                std::string(Op::kName) + ": node arity does not match kernel arity");
+        const auto& sa = node.input(0)->shape();
+        const auto& sb = node.input(1)->shape();
+        const auto& so = node.output(0)->shape();
+        if (sa == so && sb == so) return core::Status::make_ok();  // contiguous fast path
+        DAEDALUS_ASSIGN_OR_RETURN(plan, BroadcastPlan::make(sa, sb, so, Op::kName));
+        plan_ = std::move(plan);
+        return core::Status::make_ok();
+    }
+
+    static void apply_span(const float* a, std::size_t sa,
+                           const float* b, std::size_t sb,
+                           float* out, std::size_t n)
+    {
+        std::size_t i = 0;
+        if (sa == 1 && sb == 1) {
+#ifdef DAEDALUS_HAVE_AVX2
+            if constexpr (detail::HasAvx2Binary<Op>) {
+                for (const std::size_t simd_n = n & ~std::size_t{7}; i < simd_n; i += 8)
+                    _mm256_storeu_ps(out + i,
+                        Op::apply(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
+            }
+#endif
+            for (; i < n; ++i) out[i] = Op::apply(a[i], b[i]);
+        } else if (sa == 1 && sb == 0) {
+            const float s = *b;
+#ifdef DAEDALUS_HAVE_AVX2
+            if constexpr (detail::HasAvx2Binary<Op>) {
+                const __m256 vs = _mm256_set1_ps(s);
+                for (const std::size_t simd_n = n & ~std::size_t{7}; i < simd_n; i += 8)
+                    _mm256_storeu_ps(out + i, Op::apply(_mm256_loadu_ps(a + i), vs));
+            }
+#endif
+            for (; i < n; ++i) out[i] = Op::apply(a[i], s);
+        } else if (sa == 0 && sb == 1) {
+            const float s = *a;
+#ifdef DAEDALUS_HAVE_AVX2
+            if constexpr (detail::HasAvx2Binary<Op>) {
+                const __m256 vs = _mm256_set1_ps(s);
+                for (const std::size_t simd_n = n & ~std::size_t{7}; i < simd_n; i += 8)
+                    _mm256_storeu_ps(out + i, Op::apply(vs, _mm256_loadu_ps(b + i)));
+            }
+#endif
+            for (; i < n; ++i) out[i] = Op::apply(s, b[i]);
+        } else {
+            for (; i < n; ++i) out[i] = Op::apply(a[i * sa], b[i * sb]);
+        }
+    }
+
+    BroadcastPlan plan_;
 };
 
 template <typename Op>

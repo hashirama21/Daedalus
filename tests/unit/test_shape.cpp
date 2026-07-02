@@ -61,3 +61,43 @@ TEST(Shape, DynamicBatchFactory) {
     EXPECT_EQ(s[0], kDynamic);
     EXPECT_EQ(s[1], 3);
 }
+
+TEST(Broadcast, TrailingAlignment) {
+    auto out = broadcast_shapes(Shape{2, 3}, Shape{3});
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(*out, Shape({2, 3}));
+}
+
+TEST(Broadcast, BothDirections) {
+    auto out = broadcast_shapes(Shape{2, 1}, Shape{1, 3});
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(*out, Shape({2, 3}));
+}
+
+TEST(Broadcast, Scalar) {
+    auto out = broadcast_shapes(Shape{}, Shape{2, 3});
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(*out, Shape({2, 3}));
+}
+
+TEST(Broadcast, Identity) {
+    auto out = broadcast_shapes(Shape{4, 5}, Shape{4, 5});
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ(*out, Shape({4, 5}));
+}
+
+TEST(Broadcast, Incompatible) {
+    EXPECT_FALSE(broadcast_shapes(Shape{2, 3}, Shape{4}).has_value());
+    EXPECT_FALSE(broadcast_shapes(Shape{2, 3}, Shape{2, 2}).has_value());
+}
+
+TEST(Broadcast, DynamicDims) {
+    auto out = broadcast_shapes(Shape{kDynamic, 3}, Shape{3});
+    ASSERT_TRUE(out.has_value());
+    EXPECT_EQ((*out)[0], kDynamic);
+    EXPECT_EQ((*out)[1], 3);
+
+    auto out2 = broadcast_shapes(Shape{kDynamic}, Shape{5});
+    ASSERT_TRUE(out2.has_value());
+    EXPECT_EQ((*out2)[0], kDynamic);
+}

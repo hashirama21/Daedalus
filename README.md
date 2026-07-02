@@ -124,8 +124,8 @@ ctest --test-dir build --output-on-failure
 - [x] CPU backend with thread-safe kernel registry
 - [x] ONNX parser: nodes, attributes, initializer weights (`raw_data` + typed arrays), bounds-checked wire reader
 - [x] End-to-end numeric inference (MLP: MatMul/Relu/Softmax, verified in tests)
-- [ ] Elementwise broadcasting (binary ops currently require identical shapes)
-- [ ] Batched MatMul (rank > 2)
+- [x] Elementwise broadcasting (multidirectional, stride-coalesced plans, SIMD splat paths)
+- [x] Batched MatMul (rank > 2, batch-dimension broadcasting)
 - [ ] Full ONNX opset coverage (Reshape, Transpose, Concat… kernels)
 - [ ] Tensor constant evaluator (constant folding beyond scalars)
 - [ ] BN fold / Conv+BN+Relu fusion kernels (passes exist, opt-in)

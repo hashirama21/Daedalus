@@ -128,7 +128,7 @@ TEST(TanhKernel, MatchesStdTanh) {
     EXPECT_NEAR(out[2], std::tanh(1.f), 1e-6f);
 }
 
-TEST(BinaryKernel, ShapeMismatchFails) {
+TEST(BinaryKernel, IncompatibleShapesFail) {
     KernelFixture fx;
     fx.setup(graph::OpCode::Add, 2, {4});
     fx.node->input(1)->type().shape = core::Shape{3};
@@ -138,6 +138,102 @@ TEST(BinaryKernel, ShapeMismatchFails) {
     AddKernel k;
     auto st = k.execute(ctx);
     EXPECT_EQ(st.code(), core::StatusCode::ShapeError);
+}
+
+namespace {
+
+graph::Node* make_binary_node(graph::Graph& g, graph::OpCode op,
+                              std::initializer_list<int64_t> sa,
+                              std::initializer_list<int64_t> sb,
+                              std::initializer_list<int64_t> so) {
+    auto* a   = make_value(g, "a", sa);
+    auto* b   = make_value(g, "b", sb);
+    auto* out = make_value(g, "out", so);
+    auto* n = g.create_node(op, "n");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n); a->add_consumer(n); b->add_consumer(n);
+    return n;
+}
+
+} // namespace
+
+TEST(AddKernel, BroadcastRow) {
+    graph::Graph g("bcast");
+    auto* n = make_binary_node(g, graph::OpCode::Add, {2, 3}, {3}, {2, 3});
+    memory::ArenaAllocator arena{1024};
+    float a[] = {1, 2, 3, 4, 5, 6};
+    float b[] = {10, 20, 30};
+    float out[6] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    AddKernel k;
+    ASSERT_TRUE(k.prepare(*n).is_ok());
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 11.f);
+    EXPECT_FLOAT_EQ(out[2], 33.f);
+    EXPECT_FLOAT_EQ(out[3], 14.f);
+    EXPECT_FLOAT_EQ(out[5], 36.f);
+}
+
+TEST(AddKernel, BroadcastBothDirections) {
+    graph::Graph g("bcast");
+    auto* n = make_binary_node(g, graph::OpCode::Add, {2, 1}, {1, 3}, {2, 3});
+    memory::ArenaAllocator arena{1024};
+    float a[] = {10, 20};
+    float b[] = {1, 2, 3};
+    float out[6] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    AddKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 11.f);
+    EXPECT_FLOAT_EQ(out[1], 12.f);
+    EXPECT_FLOAT_EQ(out[2], 13.f);
+    EXPECT_FLOAT_EQ(out[3], 21.f);
+    EXPECT_FLOAT_EQ(out[4], 22.f);
+    EXPECT_FLOAT_EQ(out[5], 23.f);
+}
+
+TEST(MulKernel, BroadcastScalar) {
+    graph::Graph g("bcast");
+    auto* n = make_binary_node(g, graph::OpCode::Mul, {2, 2}, {1}, {2, 2});
+    memory::ArenaAllocator arena{1024};
+    float a[] = {1, 2, 3, 4};
+    float b[] = {3};
+    float out[4] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    MulKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 3.f);
+    EXPECT_FLOAT_EQ(out[3], 12.f);
+}
+
+TEST(SubKernel, BroadcastLhsScalar) {
+    graph::Graph g("bcast");
+    auto* n = make_binary_node(g, graph::OpCode::Sub, {1}, {3}, {3});
+    memory::ArenaAllocator arena{1024};
+    float a[] = {10};
+    float b[] = {1, 2, 3};
+    float out[3] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    SubKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 9.f);
+    EXPECT_FLOAT_EQ(out[1], 8.f);
+    EXPECT_FLOAT_EQ(out[2], 7.f);
+}
+
+TEST(BinaryKernel, BroadcastToWrongOutputFails) {
+    graph::Graph g("bcast");
+    auto* n = make_binary_node(g, graph::OpCode::Add, {2, 3}, {3}, {2, 4});
+    memory::ArenaAllocator arena{1024};
+    float a[6] = {}, b[3] = {}, out[8] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    AddKernel k;
+    EXPECT_EQ(k.execute(ctx).code(), core::StatusCode::ShapeError);
 }
 
 TEST(MatMulKernel, Identity2x2) {
@@ -180,8 +276,8 @@ TEST(MatMulKernel, InnerDimensionMismatchFails) {
     EXPECT_EQ(k.execute(ctx).code(), core::StatusCode::ShapeError);
 }
 
-TEST(MatMulKernel, BatchedIsUnimplemented) {
-    graph::Graph g("mm");
+TEST(MatMulKernel, BatchedPerBatchResults) {
+    graph::Graph g("bmm");
     auto* a   = make_value(g, "a", {2, 2, 2});
     auto* b   = make_value(g, "b", {2, 2, 2});
     auto* out = make_value(g, "out", {2, 2, 2});
@@ -190,7 +286,62 @@ TEST(MatMulKernel, BatchedIsUnimplemented) {
     out->set_producer(n);
 
     memory::ArenaAllocator arena{1024};
-    float A[8] = {}, B[8] = {}, C[8] = {};
+    float A[] = {1,0, 0,1,   2,0, 0,2};      // batch0 = I, batch1 = 2*I
+    float B[] = {1,2, 3,4,   1,1, 1,1};
+    float C[8] = {};
+    const void* ips[] = {A, B}; void* ops[] = {C};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    NaiveMatMulKernel k;
+    ASSERT_TRUE(k.prepare(*n).is_ok());
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(C[0], 1.f);  // batch0 = B0
+    EXPECT_FLOAT_EQ(C[1], 2.f);
+    EXPECT_FLOAT_EQ(C[2], 3.f);
+    EXPECT_FLOAT_EQ(C[3], 4.f);
+    EXPECT_FLOAT_EQ(C[4], 2.f);  // batch1 = 2 * B1
+    EXPECT_FLOAT_EQ(C[5], 2.f);
+    EXPECT_FLOAT_EQ(C[6], 2.f);
+    EXPECT_FLOAT_EQ(C[7], 2.f);
+}
+
+TEST(MatMulKernel, BatchBroadcastsRhs) {
+    graph::Graph g("bmm");
+    auto* a   = make_value(g, "a", {2, 2, 3});
+    auto* b   = make_value(g, "b", {3, 2});
+    auto* out = make_value(g, "out", {2, 2, 2});
+    auto* n = g.create_node(graph::OpCode::MatMul, "mm");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n);
+
+    memory::ArenaAllocator arena{1024};
+    float A[] = {1,0,0, 0,1,0,   0,0,1, 1,1,1};
+    float B[] = {1,2, 3,4, 5,6};
+    float C[8] = {};
+    const void* ips[] = {A, B}; void* ops[] = {C};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    NaiveMatMulKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(C[0], 1.f);   // batch0: rows 0,1 of B
+    EXPECT_FLOAT_EQ(C[1], 2.f);
+    EXPECT_FLOAT_EQ(C[2], 3.f);
+    EXPECT_FLOAT_EQ(C[3], 4.f);
+    EXPECT_FLOAT_EQ(C[4], 5.f);   // batch1: row 2, then column sums
+    EXPECT_FLOAT_EQ(C[5], 6.f);
+    EXPECT_FLOAT_EQ(C[6], 9.f);
+    EXPECT_FLOAT_EQ(C[7], 12.f);
+}
+
+TEST(MatMulKernel, OneDimensionalIsUnimplemented) {
+    graph::Graph g("mm1d");
+    auto* a   = make_value(g, "a", {3});
+    auto* b   = make_value(g, "b", {3, 2});
+    auto* out = make_value(g, "out", {2});
+    auto* n = g.create_node(graph::OpCode::MatMul, "mm");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n);
+
+    memory::ArenaAllocator arena{1024};
+    float A[3] = {}, B[6] = {}, C[2] = {};
     const void* ips[] = {A, B}; void* ops[] = {C};
     KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
     NaiveMatMulKernel k;

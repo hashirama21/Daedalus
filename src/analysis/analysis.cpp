@@ -6,10 +6,12 @@
 namespace daedalus::analysis {
 
 ShapeInferenceEngine::ShapeInferenceEngine() {
-    // Register elementwise ops
+    for (auto op : {graph::OpCode::Add, graph::OpCode::Sub, graph::OpCode::Mul,
+                    graph::OpCode::Div, graph::OpCode::Pow}) {
+        fns_[op] = broadcast_binary_shape();
+    }
     for (auto op : {
-            graph::OpCode::Add, graph::OpCode::Sub, graph::OpCode::Mul,
-            graph::OpCode::Div, graph::OpCode::Relu, graph::OpCode::Relu6,
+            graph::OpCode::Relu, graph::OpCode::Relu6,
             graph::OpCode::LeakyRelu, graph::OpCode::Sigmoid, graph::OpCode::Tanh,
             graph::OpCode::Gelu, graph::OpCode::Silu, graph::OpCode::Abs,
             graph::OpCode::Sqrt, graph::OpCode::Exp, graph::OpCode::Log,

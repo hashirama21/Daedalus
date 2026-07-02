@@ -127,4 +127,25 @@ private:
     return Shape{dims};
 }
 
+// - Broadcasting (ONNX / NumPy multidirectional semantics) -
+// Shapes are right-aligned; each dimension pair must be equal or contain a 1.
+// A dynamic dimension paired with anything but 1 stays dynamic.
+// Returns nullopt when the shapes are incompatible.
+[[nodiscard]] inline std::optional<Shape> broadcast_shapes(const Shape& a, const Shape& b) {
+    const std::size_t rank = std::max(a.rank(), b.rank());
+    std::vector<int64_t> dims(rank, 1);
+    for (std::size_t i = 0; i < rank; ++i) {
+        const int64_t da = i < a.rank() ? a[a.rank() - 1 - i] : 1;
+        const int64_t db = i < b.rank() ? b[b.rank() - 1 - i] : 1;
+        int64_t d = 0;
+        if (da == db)      d = da;
+        else if (da == 1)  d = db;
+        else if (db == 1)  d = da;
+        else if (da == kDynamic || db == kDynamic) d = kDynamic;
+        else return std::nullopt;
+        dims[rank - 1 - i] = d;
+    }
+    return Shape(std::move(dims));
+}
+
 } // namespace daedalus::core
