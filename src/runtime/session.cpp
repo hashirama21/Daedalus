@@ -4,6 +4,7 @@
 #include "daedalus/parser/onnx_parser.hpp"
 #include "daedalus/analysis/shape_inference.hpp"
 #include "daedalus/core/logger.hpp"
+#include "daedalus/cpu/eval.hpp"
 #include "daedalus/optimizer/passes/algebraic_simplification.hpp"
 #include "daedalus/optimizer/passes/constant_folding.hpp"
 #include "daedalus/optimizer/passes/cse.hpp"
@@ -55,7 +56,8 @@ core::Status InferenceSession::optimise() {
     // LayoutOptimization stay opt-in: no kernel consumes their output yet.
     optimizer::PassPipeline pipeline("default");
     pipeline
-        .add<optimizer::passes::ConstantFoldingPass>()
+        .add<optimizer::passes::ConstantFoldingPass>(
+            optimizer::passes::ConstantFoldingPass::NodeEvaluator{&cpu::evaluate_node})
         .add<optimizer::passes::IdentityEliminationPass>()
         .add<optimizer::passes::AlgebraicSimplificationPass>()
         .add<optimizer::passes::CSEPass>()

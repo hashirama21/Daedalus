@@ -1,6 +1,7 @@
 // tests/unit/test_cpu_kernels.cpp
 #include "daedalus/cpu/kernels/elementwise.hpp"
 #include "daedalus/cpu/kernels/matmul.hpp"
+#include "daedalus/cpu/kernels/shape_ops.hpp"
 #include "daedalus/cpu/kernels/softmax.hpp"
 #include "daedalus/graph/graph.hpp"
 #include "daedalus/memory/arena.hpp"
@@ -406,6 +407,103 @@ TEST(LogSoftmaxKernel, MatchesReference) {
     EXPECT_NEAR(out[0], 1.f - log_sum, 1e-5f);
     EXPECT_NEAR(out[1], 2.f - log_sum, 1e-5f);
     EXPECT_NEAR(out[2], 3.f - log_sum, 1e-5f);
+}
+
+namespace {
+
+graph::Node* make_unary_node(graph::Graph& g, graph::OpCode op,
+                             std::initializer_list<int64_t> sin,
+                             std::initializer_list<int64_t> sout) {
+    auto* a   = make_value(g, "a", sin);
+    auto* out = make_value(g, "out", sout);
+    auto* n = g.create_node(op, "n");
+    n->add_input(a); n->add_output(out);
+    out->set_producer(n); a->add_consumer(n);
+    return n;
+}
+
+} // namespace
+
+TEST(TransposeKernel, TwoDimensional) {
+    graph::Graph g("t");
+    auto* n = make_unary_node(g, graph::OpCode::Transpose, {2, 3}, {3, 2});
+    memory::ArenaAllocator arena{1024};
+    float in[]  = {1, 2, 3, 4, 5, 6};
+    float out[6] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=n, .arena=&arena};
+    TransposeKernel k;
+    ASSERT_TRUE(k.prepare(*n).is_ok());
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    const float expected[] = {1, 4, 2, 5, 3, 6};
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(out[i], expected[i]);
+}
+
+TEST(TransposeKernel, ThreeDimensionalPerm021) {
+    graph::Graph g("t");
+    auto* a   = make_value(g, "a", {2, 2, 2});
+    auto* out = make_value(g, "out", {2, 2, 2});
+    auto* n = g.create_node(graph::OpCode::Transpose, "t");
+    n->add_input(a); n->add_output(out);
+    out->set_producer(n);
+    n->set_attr<std::vector<int64_t>>("perm", {0, 2, 1});
+
+    memory::ArenaAllocator arena{1024};
+    float in[]  = {0, 1, 2, 3, 4, 5, 6, 7};
+    float o[8] = {};
+    const void* ip = in; void* op = o;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=n, .arena=&arena};
+    TransposeKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    const float expected[] = {0, 2, 1, 3, 4, 6, 5, 7};
+    for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(o[i], expected[i]);
+}
+
+TEST(ConcatKernel, AxisZero) {
+    graph::Graph g("c");
+    auto* n = make_binary_node(g, graph::OpCode::Concat, {1, 2}, {1, 2}, {2, 2});
+    n->set_attr("axis", int64_t{0});
+    memory::ArenaAllocator arena{1024};
+    float a[] = {1, 2};
+    float b[] = {3, 4};
+    float out[4] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    ConcatKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 1.f);
+    EXPECT_FLOAT_EQ(out[1], 2.f);
+    EXPECT_FLOAT_EQ(out[2], 3.f);
+    EXPECT_FLOAT_EQ(out[3], 4.f);
+}
+
+TEST(ConcatKernel, AxisOneInterleavesRows) {
+    graph::Graph g("c");
+    auto* n = make_binary_node(g, graph::OpCode::Concat, {2, 2}, {2, 1}, {2, 3});
+    n->set_attr("axis", int64_t{1});
+    memory::ArenaAllocator arena{1024};
+    float a[] = {1, 2, 3, 4};
+    float b[] = {9, 8};
+    float out[6] = {};
+    const void* ips[] = {a, b}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    ConcatKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    const float expected[] = {1, 2, 9, 3, 4, 8};
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(out[i], expected[i]);
+}
+
+TEST(CopyKernel, ReshapePreservesData) {
+    graph::Graph g("r");
+    auto* n = make_unary_node(g, graph::OpCode::Reshape, {2, 3}, {3, 2});
+    memory::ArenaAllocator arena{1024};
+    float in[]  = {1, 2, 3, 4, 5, 6};
+    float out[6] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=n, .arena=&arena};
+    CopyKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(out[i], in[i]);
 }
 
 TEST(SoftmaxKernel, NonLastAxisIsUnimplemented) {

@@ -2,6 +2,7 @@
 #include "daedalus/analysis/shape_inference.hpp"
 #include "daedalus/graph/graph.hpp"
 #include <gtest/gtest.h>
+#include <cstring>
 
 using namespace daedalus;
 using namespace daedalus::graph;
@@ -99,6 +100,75 @@ TEST(ShapeInference, BatchedMatMul) {
     analysis::ShapeInferenceEngine eng;
     ASSERT_TRUE(eng.infer(*g).is_ok());
     EXPECT_EQ(out->shape(), Shape({5, 2, 4}));
+}
+
+TEST(ShapeInference, TransposePermutations) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Transpose, "t");
+    analysis::ShapeInferenceEngine eng;
+
+    auto r = eng.infer_node(*n, {Shape{2, 3, 4}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({4, 3, 2}));
+
+    n->set_attr<std::vector<int64_t>>("perm", {0, 2, 1});
+    r = eng.infer_node(*n, {Shape{2, 3, 4}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({2, 4, 3}));
+}
+
+TEST(ShapeInference, FlattenAxis) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Flatten, "f");
+    analysis::ShapeInferenceEngine eng;
+
+    auto r = eng.infer_node(*n, {Shape{2, 3, 4}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({2, 12}));
+
+    n->set_attr("axis", int64_t{2});
+    r = eng.infer_node(*n, {Shape{2, 3, 4}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({6, 4}));
+}
+
+TEST(ShapeInference, ConcatAxis) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Concat, "c");
+    analysis::ShapeInferenceEngine eng;
+
+    n->set_attr("axis", int64_t{0});
+    auto r = eng.infer_node(*n, {Shape{2, 3}, Shape{2, 3}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({4, 3}));
+
+    n->set_attr("axis", int64_t{-1});
+    r = eng.infer_node(*n, {Shape{2, 3}, Shape{2, 3}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({2, 6}));
+
+    auto bad = eng.infer_node(*n, {Shape{2, 3}, Shape{3, 3}});
+    EXPECT_FALSE(bad.is_ok());
+}
+
+TEST(ShapeInference, ReshapeFromConstantInput) {
+    Graph g("t");
+    auto* data = g.create_value("d");
+    data->set_type({DataType::Float32, DataType::Float32, Shape{2, 6}, Layout::Linear});
+    auto* shp = g.create_value("s");
+    shp->set_type({DataType::Int64, DataType::Int64, Shape{2}, Layout::Linear});
+    const int64_t target[] = {3, -1};
+    std::vector<std::byte> bytes(sizeof(target));
+    std::memcpy(bytes.data(), target, sizeof(target));
+    shp->set_constant_data(std::move(bytes));
+
+    auto* n = g.create_node(OpCode::Reshape, "r");
+    n->add_input(data); n->add_input(shp);
+
+    analysis::ShapeInferenceEngine eng;
+    auto r = eng.infer_node(*n, {Shape{2, 6}, Shape{2}});
+    ASSERT_TRUE(r.is_ok()) << r.status().message();
+    EXPECT_EQ(r.value()[0], Shape({3, 4}));
 }
 
 TEST(ShapeInference, ReshapeAttribute) {

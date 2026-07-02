@@ -6,6 +6,7 @@
 #include "daedalus/cpu/kernels/matmul.hpp"
 #include "daedalus/cpu/kernels/pooling.hpp"
 #include "daedalus/cpu/kernels/reduce.hpp"
+#include "daedalus/cpu/kernels/shape_ops.hpp"
 #include "daedalus/cpu/kernels/softmax.hpp"
 #include "daedalus/core/logger.hpp"
 
@@ -51,6 +52,14 @@ CpuBackend::CpuBackend() {
         add(graph::OpCode::MaxPool,       [] { return std::make_unique<kernels::MaxPool2dKernel>(); });
         add(graph::OpCode::AvgPool,       [] { return std::make_unique<kernels::AvgPool2dKernel>(); });
         add(graph::OpCode::GlobalAvgPool, [] { return std::make_unique<kernels::GlobalAvgPoolKernel>(); });
+
+        add(graph::OpCode::Reshape,   [] { return std::make_unique<kernels::CopyKernel>(); });
+        add(graph::OpCode::Flatten,   [] { return std::make_unique<kernels::CopyKernel>(); });
+        add(graph::OpCode::Squeeze,   [] { return std::make_unique<kernels::CopyKernel>(); });
+        add(graph::OpCode::Unsqueeze, [] { return std::make_unique<kernels::CopyKernel>(); });
+        add(graph::OpCode::Identity,  [] { return std::make_unique<kernels::CopyKernel>(); });
+        add(graph::OpCode::Transpose, [] { return std::make_unique<kernels::TransposeKernel>(); });
+        add(graph::OpCode::Concat,    [] { return std::make_unique<kernels::ConcatKernel>(); });
 
         add(graph::OpCode::ReduceSum,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Sum,  "cpu::ReduceSum");  });
         add(graph::OpCode::ReduceMean, [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Mean, "cpu::ReduceMean"); });

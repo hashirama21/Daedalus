@@ -20,8 +20,14 @@ ShapeInferenceEngine::ShapeInferenceEngine() {
             graph::OpCode::GroupNorm, graph::OpCode::InstanceNorm}) {
         fns_[op] = elementwise_shape();
     }
-    fns_[graph::OpCode::MatMul] = matmul_shape();
-    fns_[graph::OpCode::Reshape] = reshape_shape();
+    fns_[graph::OpCode::MatMul]    = matmul_shape();
+    fns_[graph::OpCode::Reshape]   = reshape_shape();
+    fns_[graph::OpCode::Transpose] = transpose_shape();
+    fns_[graph::OpCode::Flatten]   = flatten_shape();
+    fns_[graph::OpCode::Squeeze]   = squeeze_shape();
+    fns_[graph::OpCode::Unsqueeze] = unsqueeze_shape();
+    fns_[graph::OpCode::Concat]    = concat_shape();
+    fns_[graph::OpCode::Identity]  = elementwise_shape();
 }
 
 core::Result<std::vector<core::Shape>>

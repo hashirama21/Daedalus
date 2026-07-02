@@ -126,8 +126,9 @@ ctest --test-dir build --output-on-failure
 - [x] End-to-end numeric inference (MLP: MatMul/Relu/Softmax, verified in tests)
 - [x] Elementwise broadcasting (multidirectional, stride-coalesced plans, SIMD splat paths)
 - [x] Batched MatMul (rank > 2, batch-dimension broadcasting)
-- [ ] Full ONNX opset coverage (Reshape, Transpose, Concat… kernels)
-- [ ] Tensor constant evaluator (constant folding beyond scalars)
+- [x] Shape-op kernels: Reshape / Flatten / Squeeze / Unsqueeze / Identity / Transpose (tiled 2-D) / Concat
+- [x] Tensor constant evaluator (folds any op with a CPU kernel over constant inputs)
+- [ ] Full ONNX opset coverage (Slice, Pad, Gather, Split… kernels)
 - [ ] BN fold / Conv+BN+Relu fusion kernels (passes exist, opt-in)
 - [ ] Layout transpose insertion / removal pass
 - [ ] Multi-threaded execution (`num_threads` is plumbed but kernels are single-threaded)
