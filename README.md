@@ -18,14 +18,14 @@ flowchart TD
     FE --> G
 
     subgraph Analysis["Static Analysis"]
-        SI["ShapeInferenceEngine"]
+        SI["ShapeInferenceEngine\nbroadcasting · batched MatMul · shape ops"]
     end
 
     G --> SI
 
     subgraph Opt["Optimizer  —  PassPipeline · run to fixpoint"]
         direction LR
-        CF["ConstantFolding"]
+        CF["ConstantFolding\n(tensor evaluator, injected CPU kernels)"]
         IE["IdentityElimination"]
         AS["AlgebraicSimplification"]
         CSE["CSE"]
@@ -53,12 +53,12 @@ flowchart TD
     Opt --> Mem
     Opt --> Sched
 
-    PACK --> Arena["ArenaAllocator\nbump-pointer · zero malloc at inference"]
+    PACK --> Arena["ArenaAllocator\nbump-pointer · reserved prefix for planned tensors\nconstants bound to their own storage"]
     Sched --> EP["ExecutionPlan"]
 
     subgraph CPU["CPU Backend"]
         KR["KernelRegistry\nFactory · call_once thread-safe"]
-        K["Conv · MatMul · Pool\nSoftmax · ElementWise · Reduce"]
+        K["Conv · MatMul (batched) · Gemm\nElementWise (broadcast, AVX2) · Softmax\nReduce · Pool · Transpose · Concat · Copy"]
         KR --> K
     end
 
@@ -86,6 +86,7 @@ ctest --test-dir build --output-on-failure
 ./build/bin/01_build_graph
 ./build/bin/02_run_optimizer
 ./build/bin/03_memory_planning
+./build/bin/04_full_inference
 ```
 
 ## CMake options
@@ -113,7 +114,11 @@ ctest --test-dir build --output-on-failure
 
 **Kernel registry.** `KernelRegistry` is a thread-safe singleton (Factory pattern, `std::call_once` registration). New kernels are added without touching existing dispatch code (Open/Closed Principle).
 
-**Error propagation.** `Result<T>` / `Status` propagate errors without exceptions. `DAEDALUS_ASSIGN_OR_RETURN` uses `__LINE__`-based name uniquification to compose safely across multiple calls in the same scope.
+**Broadcasting.** Binary elementwise ops and batched MatMul share one `BroadcastPlan`: shapes are right-aligned, broadcast dimensions get stride 0, adjacent dimensions are coalesced whenever every operand is contiguous across the pair, and iteration is an allocation-free odometer over a fixed-size array. Inner spans dispatch to SIMD loops (contiguous/contiguous and scalar-splat) with a strided scalar fallback. The plan is built once in `IKernel::prepare()`.
+
+**Tensor constant folding.** `cpu::evaluate_node` runs a single node through the registered CPU kernels with a temporary scratch arena. `ConstantFoldingPass` receives it as an injected `NodeEvaluator` (Strategy/DI), so compile-time evaluation and runtime execution share one kernel implementation and the optimizer module keeps no CPU-backend dependency. Any op that gains a kernel becomes foldable for free; a 1M-element guard bounds memory. Without an evaluator the pass falls back to scalar arithmetic.
+
+**Error propagation.** `Result<T>` / `Status` propagate errors without exceptions. `DAEDALUS_ASSIGN_OR_RETURN` uses `__LINE__`-based name uniquification to compose safely across multiple calls in the same scope. Kernels validate shapes and fail with a typed `Status` (ShapeError, Unimplemented) instead of computing garbage.
 
 ## Roadmap
 
