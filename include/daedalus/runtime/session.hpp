@@ -21,7 +21,7 @@
 
 namespace daedalus::runtime {
 
-// ---- SessionOptions ---------------------------------------------------------
+//  SessionOptions 
 struct SessionOptions {
     int          num_threads     = 1;
     bool         enable_profiler = false;
@@ -31,7 +31,7 @@ struct SessionOptions {
     // Use MemoryPlanner to see the actual allocation.
 };
 
-// ---- InferenceSession -------------------------------------------------------
+// InferenceSession 
 class InferenceSession {
 public:
     explicit InferenceSession(SessionOptions opts = {});
@@ -40,16 +40,16 @@ public:
     InferenceSession(const InferenceSession&)            = delete;
     InferenceSession& operator=(const InferenceSession&) = delete;
 
-    // ---- Load ---------------------------------------------------------------
+    //  Load 
     [[nodiscard]] core::Status load_onnx(const std::filesystem::path& path);
 
     // Inject a pre-built graph (useful for unit testing without a .onnx file).
     void set_graph(std::unique_ptr<graph::Graph> g);
 
-    // ---- Optimise -----------------------------------------------------------
+    //  Optimise 
     [[nodiscard]] core::Status optimise();
 
-    // ---- Run ----------------------------------------------------------------
+    // Run 
     // inputs  : external Tensors in the order of graph.inputs()
     // outputs : pre-allocated Tensors in the order of graph.outputs()
     [[nodiscard]] core::Status run(std::span<Tensor> inputs, std::span<Tensor> outputs);
@@ -63,7 +63,7 @@ public:
         return run(in_span, out_span);
     }
 
-    // ---- Introspection ------------------------------------------------------
+    // Introspection 
     [[nodiscard]] const graph::Graph*      graph()    const noexcept { return graph_.get(); }
     [[nodiscard]] const profiler::Profiler& profiler() const noexcept { return profiler_; }
     void print_profile() const { profiler_.print_summary(); }

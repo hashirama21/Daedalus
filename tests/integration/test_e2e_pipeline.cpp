@@ -125,6 +125,51 @@ TEST(E2E, WrongInputCountIsRejected) {
     EXPECT_EQ(status.code(), core::StatusCode::InvalidArgument);
 }
 
+TEST(E2E, FusedConvBnReluInference) {
+    auto g = std::make_unique<Graph>("conv_bn_relu");
+    auto* x     = make_value(*g, "x", {1, 1, 2, 2});
+    auto* w     = make_weight(*g, "W", {1, 1, 1, 1}, {2.f});
+    auto* scale = make_weight(*g, "scale", {1}, {3.f});
+    auto* bias  = make_weight(*g, "bias",  {1}, {1.f});
+    auto* mean  = make_weight(*g, "mean",  {1}, {0.f});
+    auto* var   = make_weight(*g, "var",   {1}, {1.f});
+    auto* c1 = make_value(*g, "c1", {1, 1, 2, 2});
+    auto* b1 = make_value(*g, "b1", {1, 1, 2, 2});
+    auto* r1 = make_value(*g, "r1", {1, 1, 2, 2});
+
+    g->add_input(x);
+    connect(g->create_node(OpCode::Conv, "conv"), {x, w}, c1);
+    auto* bn = g->create_node(OpCode::BatchNorm, "bn");
+    bn->set_attr("epsilon", 0.0f);
+    connect(bn, {c1, scale, bias, mean, var}, b1);
+    connect(g->create_node(OpCode::Relu, "relu"), {b1}, r1);
+    g->add_output(r1);
+
+    runtime::InferenceSession session;
+    session.set_graph(std::move(g));
+    ASSERT_TRUE(session.optimise().is_ok());
+
+    bool fused = false;
+    for (const auto& n : session.graph()->nodes())
+        fused = fused || n->op() == OpCode::FusedConvBnRelu;
+    EXPECT_TRUE(fused);
+
+    runtime::Tensor in(core::Shape{1, 1, 2, 2}, core::DataType::Float32);
+    float* p = in.data_as<float>();
+    p[0] = 1.f; p[1] = -1.f; p[2] = 2.f; p[3] = 0.f;
+    runtime::Tensor out(core::Shape{1, 1, 2, 2}, core::DataType::Float32);
+
+    auto st = session.run(in, out);
+    ASSERT_TRUE(st.is_ok()) << st.message();
+
+    // conv(1x1, w=2) -> 2x; bn(scale=3, bias=1, mean=0, var=1, eps=0) -> 6x+1; relu
+    const float* o = out.data_as<float>();
+    EXPECT_FLOAT_EQ(o[0], 7.f);
+    EXPECT_FLOAT_EQ(o[1], 0.f);
+    EXPECT_FLOAT_EQ(o[2], 13.f);
+    EXPECT_FLOAT_EQ(o[3], 1.f);
+}
+
 TEST(E2E, MlpInferenceProducesExpectedValues) {
     runtime::SessionOptions opts;
     opts.optimise = true;

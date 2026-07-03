@@ -6,7 +6,9 @@
 #include "daedalus/core/logger.hpp"
 #include "daedalus/cpu/eval.hpp"
 #include "daedalus/optimizer/passes/algebraic_simplification.hpp"
+#include "daedalus/optimizer/passes/bn_fold.hpp"
 #include "daedalus/optimizer/passes/constant_folding.hpp"
+#include "daedalus/optimizer/passes/conv_bn_relu_fusion.hpp"
 #include "daedalus/optimizer/passes/cse.hpp"
 #include "daedalus/optimizer/passes/dead_node_elimination.hpp"
 #include "daedalus/optimizer/passes/identity_elimination.hpp"
@@ -52,8 +54,8 @@ core::Status InferenceSession::optimise() {
     DAEDALUS_RETURN_IF_ERROR(shape_engine.infer(*graph_));
 
     DAEDALUS_LOG_INFO("[Session] Optimisation pipeline");
-    // Semantics-preserving passes only. BatchNormFold, ConvBnReluFusion and
-    // LayoutOptimization stay opt-in: no kernel consumes their output yet.
+    // LayoutOptimization stays opt-in: transpose insertion is not
+    // implemented yet, so the metadata rewrite would lie about the data.
     optimizer::PassPipeline pipeline("default");
     pipeline
         .add<optimizer::passes::ConstantFoldingPass>(
@@ -61,6 +63,8 @@ core::Status InferenceSession::optimise() {
         .add<optimizer::passes::IdentityEliminationPass>()
         .add<optimizer::passes::AlgebraicSimplificationPass>()
         .add<optimizer::passes::CSEPass>()
+        .add<optimizer::passes::ConvBnReluFusionPass>()
+        .add<optimizer::passes::BatchNormFoldPass>()
         .add<optimizer::passes::DeadNodeEliminationPass>();
 
     DAEDALUS_ASSIGN_OR_RETURN(stats, pipeline.run_to_fixpoint(*graph_));

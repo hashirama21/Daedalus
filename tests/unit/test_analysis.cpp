@@ -171,6 +171,68 @@ TEST(ShapeInference, ReshapeFromConstantInput) {
     EXPECT_EQ(r.value()[0], Shape({3, 4}));
 }
 
+TEST(ShapeInference, SliceClampAndSteps) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Slice, "s");
+    analysis::ShapeInferenceEngine eng;
+
+    n->set_attr<std::vector<int64_t>>("starts", {1});
+    n->set_attr<std::vector<int64_t>>("ends", {100});
+    n->set_attr<std::vector<int64_t>>("axes", {1});
+    auto r = eng.infer_node(*n, {Shape{2, 5}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({2, 4}));
+
+    n->set_attr<std::vector<int64_t>>("starts", {0});
+    n->set_attr<std::vector<int64_t>>("ends", {5});
+    n->set_attr<std::vector<int64_t>>("steps", {2});
+    r = eng.infer_node(*n, {Shape{2, 5}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({2, 3}));
+}
+
+TEST(ShapeInference, PadShape) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Pad, "p");
+    n->set_attr<std::vector<int64_t>>("pads", {0, 1, 1, 0});
+    analysis::ShapeInferenceEngine eng;
+    auto r = eng.infer_node(*n, {Shape{2, 3}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({3, 4}));
+}
+
+TEST(ShapeInference, GatherShape) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Gather, "g");
+    analysis::ShapeInferenceEngine eng;
+    auto r = eng.infer_node(*n, {Shape{4, 3}, Shape{2}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({2, 3}));
+}
+
+TEST(ShapeInference, SplitShapes) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Split, "s");
+    auto* o1 = g.create_value("o1");
+    auto* o2 = g.create_value("o2");
+    n->add_output(o1); n->add_output(o2);
+    o1->set_producer(n); o2->set_producer(n);
+    n->set_attr("axis", int64_t{1});
+
+    analysis::ShapeInferenceEngine eng;
+    auto r = eng.infer_node(*n, {Shape{2, 6}});
+    ASSERT_TRUE(r.is_ok());
+    ASSERT_EQ(r.value().size(), 2);
+    EXPECT_EQ(r.value()[0], Shape({2, 3}));
+    EXPECT_EQ(r.value()[1], Shape({2, 3}));
+
+    n->set_attr<std::vector<int64_t>>("split", {2, 4});
+    r = eng.infer_node(*n, {Shape{2, 6}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({2, 2}));
+    EXPECT_EQ(r.value()[1], Shape({2, 4}));
+}
+
 TEST(ShapeInference, ReshapeAttribute) {
     auto g = std::make_unique<Graph>("reshape_test");
     auto* x = g->create_value("x");

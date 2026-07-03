@@ -8,6 +8,7 @@
 
 #include "daedalus/cpu/kernel.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <string>
@@ -234,6 +235,299 @@ public:
                 std::memcpy(dst + o * out_chunk + dst_off, src + o * in_chunk, in_chunk);
             dst_off += in_chunk;
         }
+        return core::Status::make_ok();
+    }
+};
+
+// - SliceKernel: strided gather with per-axis start/step -
+
+class SliceKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::Slice"; }
+
+    [[nodiscard]] core::Status prepare(const graph::Node& node) override {
+        return build_plan(node);
+    }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.empty() || ctx.outputs.empty())
+            return core::Status::invalid_argument("Slice: need 1 input, 1 output");
+        if (!ctx.node || ctx.node->inputs().empty() || ctx.node->outputs().empty())
+            return core::Status::invalid_argument("Slice: node arity mismatch");
+        if (dims_.empty())
+            DAEDALUS_RETURN_IF_ERROR(build_plan(*ctx.node));
+        if (total_ == 0) return core::Status::make_ok();
+
+        const auto* in  = static_cast<const float*>(ctx.inputs[0]);
+        auto*       out = static_cast<float*>(ctx.outputs[0]);
+
+        const std::size_t rank   = dims_.size();
+        const std::size_t inner  = dims_[rank - 1];
+        const std::size_t i_step = step_stride_[rank - 1];
+        const std::size_t spans  = total_ / inner;
+
+        std::array<std::size_t, kMaxShapeOpRank> counter{};
+        std::size_t src = base_, dst = 0;
+        for (std::size_t s = 0; s < spans; ++s) {
+            for (std::size_t i = 0; i < inner; ++i)
+                out[dst++] = in[src + i * i_step];
+            for (std::size_t d = rank - 1; d-- > 0;) {
+                ++counter[d];
+                src += step_stride_[d];
+                if (counter[d] < dims_[d]) break;
+                src -= step_stride_[d] * dims_[d];
+                counter[d] = 0;
+            }
+        }
+        return core::Status::make_ok();
+    }
+
+private:
+    [[nodiscard]] core::Status build_plan(const graph::Node& node) {
+        const auto& in  = node.input(0)->shape();
+        const auto& out = node.output(0)->shape();
+        if (!in.fully_static() || !out.fully_static())
+            return core::Status::shape_error("Slice: dynamic shape at runtime");
+        const std::size_t rank = in.rank();
+        if (rank == 0 || rank > kMaxShapeOpRank || out.rank() != rank)
+            return core::Status::shape_error("Slice: unsupported rank");
+
+        auto starts = graph::int_list_attr_or_input(node, "starts", 1);
+        auto ends   = graph::int_list_attr_or_input(node, "ends",   2);
+        if (!starts || !ends || starts->size() != ends->size())
+            return core::Status::invalid_argument("Slice: missing starts/ends");
+        auto axes  = graph::int_list_attr_or_input(node, "axes",  3);
+        auto steps = graph::int_list_attr_or_input(node, "steps", 4);
+
+        std::vector<int64_t> start(rank, 0), step(rank, 1);
+        for (std::size_t i = 0; i < starts->size(); ++i) {
+            int64_t axis = axes ? (*axes)[i] : static_cast<int64_t>(i);
+            if (axis < 0) axis += static_cast<int64_t>(rank);
+            if (axis < 0 || axis >= static_cast<int64_t>(rank))
+                return core::Status::shape_error("Slice: axis out of range");
+            const auto a = static_cast<std::size_t>(axis);
+            const int64_t dim = in[a];
+            const int64_t st  = steps ? (*steps)[i] : 1;
+            if (st <= 0)
+                return core::Status::unimplemented("Slice: non-positive steps not supported");
+            int64_t s = (*starts)[i];
+            if (s < 0) s += dim;
+            start[a] = std::clamp<int64_t>(s, 0, dim);
+            step[a]  = st;
+        }
+
+        std::vector<std::size_t> in_stride(rank);
+        std::size_t running = 1;
+        for (std::size_t d = rank; d-- > 0;) {
+            in_stride[d] = running;
+            running *= static_cast<std::size_t>(in[d]);
+        }
+
+        dims_.resize(rank);
+        step_stride_.resize(rank);
+        base_  = 0;
+        total_ = 1;
+        for (std::size_t d = 0; d < rank; ++d) {
+            dims_[d] = static_cast<std::size_t>(out[d]);
+            step_stride_[d] = static_cast<std::size_t>(step[d]) * in_stride[d];
+            base_ += static_cast<std::size_t>(start[d]) * in_stride[d];
+            total_ *= dims_[d];
+        }
+        return core::Status::make_ok();
+    }
+
+    std::vector<std::size_t> dims_;
+    std::vector<std::size_t> step_stride_;
+    std::size_t base_  = 0;
+    std::size_t total_ = 0;
+};
+
+// - PadKernel (constant mode): fill with value, then copy the input block -
+
+class PadKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::Pad"; }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.empty() || ctx.outputs.empty())
+            return core::Status::invalid_argument("Pad: need 1 input, 1 output");
+        const auto* node = ctx.node;
+        if (!node || node->inputs().empty() || node->outputs().empty())
+            return core::Status::invalid_argument("Pad: node arity mismatch");
+        if (node->has_attr("mode") && node->attr<std::string>("mode") != "constant")
+            return core::Status::unimplemented("Pad: only 'constant' mode is supported");
+
+        const auto& in  = node->input(0)->shape();
+        const auto& out = node->output(0)->shape();
+        if (!in.fully_static() || !out.fully_static())
+            return core::Status::shape_error("Pad: dynamic shape at runtime");
+        const std::size_t rank = in.rank();
+        if (rank == 0 || rank > kMaxShapeOpRank || out.rank() != rank)
+            return core::Status::shape_error("Pad: unsupported rank");
+
+        auto pads = graph::int_list_attr_or_input(*node, "pads", 1);
+        if (!pads || pads->size() != 2 * rank)
+            return core::Status::invalid_argument("Pad: 'pads' must hold 2*rank values");
+        for (std::size_t d = 0; d < rank; ++d) {
+            if ((*pads)[d] < 0 || (*pads)[rank + d] < 0)
+                return core::Status::unimplemented("Pad: negative pads not supported");
+            if (out[d] != in[d] + (*pads)[d] + (*pads)[rank + d])
+                return core::Status::shape_error("Pad: output shape does not match pads");
+        }
+
+        const float value =
+            node->has_attr("value") ? node->attr<float>("value") : 0.0f;
+        const auto* src = static_cast<const float*>(ctx.inputs[0]);
+        auto*       dst = static_cast<float*>(ctx.outputs[0]);
+
+        auto ne_out = out.num_elements();
+        auto ne_in  = in.num_elements();
+        std::fill_n(dst, *ne_out, value);
+        if (*ne_in == 0) return core::Status::make_ok();
+
+        std::vector<std::size_t> out_stride(rank);
+        std::size_t running = 1;
+        for (std::size_t d = rank; d-- > 0;) {
+            out_stride[d] = running;
+            running *= static_cast<std::size_t>(out[d]);
+        }
+
+        const std::size_t inner = static_cast<std::size_t>(in[rank - 1]);
+        const std::size_t spans = *ne_in / inner;
+        std::size_t dst_base = 0;
+        for (std::size_t d = 0; d < rank; ++d)
+            dst_base += static_cast<std::size_t>((*pads)[d]) * out_stride[d];
+
+        std::array<std::size_t, kMaxShapeOpRank> counter{};
+        std::size_t src_off = 0, dst_off = dst_base;
+        for (std::size_t s = 0; s < spans; ++s) {
+            std::memcpy(dst + dst_off, src + src_off, inner * sizeof(float));
+            src_off += inner;
+            for (std::size_t d = rank - 1; d-- > 0;) {
+                ++counter[d];
+                dst_off += out_stride[d];
+                if (counter[d] < static_cast<std::size_t>(in[d])) break;
+                dst_off -= out_stride[d] * static_cast<std::size_t>(in[d]);
+                counter[d] = 0;
+            }
+        }
+        return core::Status::make_ok();
+    }
+};
+
+// - GatherKernel: slab copies indexed along one axis (int64 indices) -
+
+class GatherKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::Gather"; }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.size() < 2 || ctx.outputs.empty())
+            return core::Status::invalid_argument("Gather: need data + indices, 1 output");
+        const auto* node = ctx.node;
+        if (!node || node->inputs().size() < 2 || node->outputs().empty())
+            return core::Status::invalid_argument("Gather: node arity mismatch");
+
+        const auto& data = node->input(0)->shape();
+        const auto& idx  = node->input(1)->shape();
+        if (!data.fully_static() || !idx.fully_static())
+            return core::Status::shape_error("Gather: dynamic shape at runtime");
+        if (node->input(1)->dtype() != core::DataType::Int64)
+            return core::Status::unimplemented("Gather: only int64 indices are supported");
+
+        const auto rank = static_cast<int64_t>(data.rank());
+        int64_t axis = node->has_attr("axis") ? node->attr<int64_t>("axis") : 0;
+        if (axis < 0) axis += rank;
+        if (axis < 0 || axis >= rank)
+            return core::Status::shape_error("Gather: axis out of range");
+        const auto a = static_cast<std::size_t>(axis);
+
+        std::size_t outer = 1, slab = 1;
+        for (std::size_t d = 0; d < a; ++d)
+            outer *= static_cast<std::size_t>(data[d]);
+        for (std::size_t d = a + 1; d < data.rank(); ++d)
+            slab *= static_cast<std::size_t>(data[d]);
+        const auto D = static_cast<int64_t>(data[a]);
+        const std::size_t K = *idx.num_elements();
+
+        const auto* src = static_cast<const float*>(ctx.inputs[0]);
+        const auto* ind = static_cast<const int64_t*>(ctx.inputs[1]);
+        auto*       dst = static_cast<float*>(ctx.outputs[0]);
+
+        for (std::size_t o = 0; o < outer; ++o) {
+            for (std::size_t k = 0; k < K; ++k) {
+                int64_t i = ind[k];
+                if (i < 0) i += D;
+                if (i < 0 || i >= D)
+                    return core::Status::invalid_argument(
+                        "Gather: index " + std::to_string(ind[k]) + " out of range [0, " +
+                        std::to_string(D) + ")");
+                std::memcpy(dst + (o * K + k) * slab,
+                            src + (o * static_cast<std::size_t>(D) +
+                                   static_cast<std::size_t>(i)) * slab,
+                            slab * sizeof(float));
+            }
+        }
+        return core::Status::make_ok();
+    }
+};
+
+// - SplitKernel: inverse of Concat, one output per part -
+
+class SplitKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::Split"; }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.empty() || ctx.outputs.empty())
+            return core::Status::invalid_argument("Split: need 1 input, >= 1 output");
+        const auto* node = ctx.node;
+        if (!node || node->inputs().empty() ||
+            node->outputs().size() != ctx.outputs.size())
+            return core::Status::invalid_argument("Split: node arity mismatch");
+
+        const auto& in = node->input(0)->shape();
+        if (!in.fully_static())
+            return core::Status::shape_error("Split: dynamic shape at runtime");
+        const auto rank = static_cast<int64_t>(in.rank());
+        int64_t axis = node->has_attr("axis") ? node->attr<int64_t>("axis") : 0;
+        if (axis < 0) axis += rank;
+        if (axis < 0 || axis >= rank)
+            return core::Status::shape_error("Split: axis out of range");
+        const auto a = static_cast<std::size_t>(axis);
+
+        std::size_t outer = 1, inner = 1;
+        for (std::size_t d = 0; d < a; ++d)
+            outer *= static_cast<std::size_t>(in[d]);
+        for (std::size_t d = a + 1; d < in.rank(); ++d)
+            inner *= static_cast<std::size_t>(in[d]);
+
+        const std::size_t in_chunk = static_cast<std::size_t>(in[a]) * inner;
+        const auto* src = static_cast<const float*>(ctx.inputs[0]);
+
+        int64_t axis_sum = 0;
+        std::size_t src_off = 0;
+        for (std::size_t k = 0; k < ctx.outputs.size(); ++k) {
+            const auto& os = node->output(k)->shape();
+            if (!os.fully_static() || static_cast<int64_t>(os.rank()) != rank)
+                return core::Status::shape_error("Split: bad output shape " + os.to_string());
+            for (std::size_t d = 0; d < os.rank(); ++d)
+                if (d != a && os[d] != in[d])
+                    return core::Status::shape_error(
+                        "Split: output shape differs from input outside axis");
+            const auto part = static_cast<std::size_t>(os[a]);
+            axis_sum += os[a];
+
+            auto* dst = static_cast<float*>(ctx.outputs[k]);
+            const std::size_t out_chunk = part * inner;
+            for (std::size_t o = 0; o < outer; ++o)
+                std::memcpy(dst + o * out_chunk,
+                            src + o * in_chunk + src_off,
+                            out_chunk * sizeof(float));
+            src_off += out_chunk;
+        }
+        if (axis_sum != in[a])
+            return core::Status::shape_error("Split: output axis dims do not sum to input");
         return core::Status::make_ok();
     }
 };

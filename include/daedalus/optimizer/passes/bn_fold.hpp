@@ -5,9 +5,7 @@
 //   b_fused[k] = beta[k] - mean[k] * gamma[k] / sqrt(var[k] + eps)
 // The Conv node keeps the BN parameters as extra inputs
 // (x, w, [b], scale, bias, mean, var) plus attrs has_folded_bn/bn_epsilon;
-// the weight absorption itself must be applied by a kernel at prepare() time.
-// Opt-in pass: the CPU Conv kernel does not apply the fold yet, so it is
-// NOT part of the default session pipeline.
+// the CPU Conv kernel applies the per-channel affine after the convolution.
 
 #include "daedalus/optimizer/pass.hpp"
 #include "daedalus/core/logger.hpp"
@@ -27,11 +25,11 @@ public:
             if (node->op() != graph::OpCode::BatchNorm) continue;
             if (node->inputs().size() < 5) continue; // x, scale, bias, mean, var
             if (node->outputs().size() != 1) continue;
-            if (node->has_attr("has_folded_bn")) continue;
 
             auto* x_val = node->input(0);
             auto* conv  = x_val->producer();
             if (!conv || conv->is_dead() || conv->op() != graph::OpCode::Conv) continue;
+            if (conv->has_attr("has_folded_bn")) continue;  // one BN fold per conv
             if (conv->outputs().size() != 1) continue;
             if (x_val->consumers().size() != 1 || x_val->is_graph_output()) continue;
 

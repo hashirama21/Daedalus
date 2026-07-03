@@ -30,8 +30,8 @@ flowchart TD
         AS["AlgebraicSimplification"]
         CSE["CSE"]
         DNE["DeadNodeElimination"]
-        BNF["BatchNormFold (opt-in)"]
-        FUS["ConvBnReluFusion (opt-in)"]
+        FUS["ConvBnReluFusion"]
+        BNF["BatchNormFold"]
         LO["LayoutOptimization (opt-in)"]
     end
 
@@ -58,7 +58,7 @@ flowchart TD
 
     subgraph CPU["CPU Backend"]
         KR["KernelRegistry\nFactory · call_once thread-safe"]
-        K["Conv · MatMul (batched) · Gemm\nElementWise (broadcast, AVX2) · Softmax\nReduce · Pool · Transpose · Concat · Copy"]
+        K["Conv / FusedConvBnRelu · BatchNorm\nMatMul (batched) · Gemm · Softmax\nElementWise (broadcast, AVX2) · Reduce · Pool\nTranspose · Concat · Slice · Pad · Gather · Split · Copy"]
         KR --> K
     end
 
@@ -108,7 +108,7 @@ ctest --test-dir build --output-on-failure
 
 **SSA IR.** Every `Value` has exactly one producer `Node`. Graph mutations (`replace_all_uses`, `bypass_node`) maintain this invariant, making transformations composable and safe.
 
-**Pass pipeline.** Each optimisation implements `Pass::run(Graph&) → Result<PassResult>`. A `PassPipeline` runs all passes to fixpoint, following the MLIR/LLVM model. The default session pipeline only contains semantics-preserving passes (ConstantFolding, IdentityElimination, AlgebraicSimplification, CSE, DeadNodeElimination). BatchNormFold, ConvBnReluFusion and LayoutOptimization are opt-in until the kernels that consume their output land.
+**Pass pipeline.** Each optimisation implements `Pass::run(Graph&) → Result<PassResult>`. A `PassPipeline` runs all passes to fixpoint, following the MLIR/LLVM model. The default session pipeline: ConstantFolding (tensor evaluator), IdentityElimination, AlgebraicSimplification, CSE, ConvBnReluFusion, BatchNormFold, DeadNodeElimination. Fused nodes carry the BN parameters as extra inputs and the Conv kernel applies the per-channel affine (and ReLU clamp) in the same pass over the output. LayoutOptimization stays opt-in until transpose insertion lands.
 
 **Memory planning.** Lifetime analysis computes `[first_use, last_use]` per value in one topological sweep. Buffer slots are assigned via O(n log n) interval graph coloring (sorted sweep + min-heap). Slots are then packed into a contiguous arena with 64-byte alignment. Constant values (weights) are bound directly to their own storage and never receive an arena slot; kernel scratch (e.g. Conv im2col) is reserved past the planned prefix so it can never overwrite planned tensors. Result: zero dynamic allocations at inference time.
 
@@ -133,8 +133,9 @@ ctest --test-dir build --output-on-failure
 - [x] Batched MatMul (rank > 2, batch-dimension broadcasting)
 - [x] Shape-op kernels: Reshape / Flatten / Squeeze / Unsqueeze / Identity / Transpose (tiled 2-D) / Concat
 - [x] Tensor constant evaluator (folds any op with a CPU kernel over constant inputs)
-- [ ] Full ONNX opset coverage (Slice, Pad, Gather, Split… kernels)
-- [ ] BN fold / Conv+BN+Relu fusion kernels (passes exist, opt-in)
+- [x] Slice / Pad / Gather / Split kernels (attrs or constant tensor inputs)
+- [x] BatchNorm kernel + fused Conv+BN(+Relu) — fusion passes in the default pipeline
+- [ ] Full ONNX opset coverage (ConvTranspose, LayerNorm, Gemm variants, attention…)
 - [ ] Layout transpose insertion / removal pass
 - [ ] Multi-threaded execution (`num_threads` is plumbed but kernels are single-threaded)
 - [ ] CUDA backend (cuBLAS, cuDNN + custom kernels)

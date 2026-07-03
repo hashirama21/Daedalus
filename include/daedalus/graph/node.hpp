@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -128,5 +130,22 @@ private:
     AttributeMap        attrs_;
     NodeCost            cost_;
 };
+
+// Reads an int64 list from an attribute or, failing that, from a constant
+// int64 input at input_idx (the ONNX opset >= 10 tensor-input form).
+[[nodiscard]] inline std::optional<std::vector<int64_t>>
+int_list_attr_or_input(const Node& node, const std::string& attr, std::size_t input_idx) {
+    if (node.has_attr(attr)) return node.attr<std::vector<int64_t>>(attr);
+    if (node.inputs().size() > input_idx) {
+        const auto* v = node.input(input_idx);
+        if (v->has_constant_data() && v->dtype() == core::DataType::Int64) {
+            const auto n = v->constant_data_size() / sizeof(int64_t);
+            std::vector<int64_t> out(n);
+            std::memcpy(out.data(), v->constant_data(), n * sizeof(int64_t));
+            return out;
+        }
+    }
+    return std::nullopt;
+}
 
 } // namespace daedalus::graph

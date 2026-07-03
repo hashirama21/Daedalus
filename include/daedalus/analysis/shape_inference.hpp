@@ -291,4 +291,129 @@ inline ShapeInferFn concat_shape() {
     };
 }
 
+// Slice: starts/ends/axes/steps from attributes or constant int64 inputs.
+// Positive steps only; starts/ends are clamped ONNX-style.
+inline ShapeInferFn slice_shape() {
+    return [](const graph::Node& node,
+              const std::vector<core::Shape>& ins) -> core::Result<std::vector<core::Shape>> {
+        if (ins.empty()) return core::Status::shape_error("Slice needs a data input");
+        const auto& in = ins[0];
+        const auto rank = static_cast<int64_t>(in.rank());
+
+        auto starts = graph::int_list_attr_or_input(node, "starts", 1);
+        auto ends   = graph::int_list_attr_or_input(node, "ends",   2);
+        if (!starts || !ends || starts->size() != ends->size())
+            return core::Status::shape_error("Slice: missing or mismatched starts/ends");
+        auto axes  = graph::int_list_attr_or_input(node, "axes",  3);
+        auto steps = graph::int_list_attr_or_input(node, "steps", 4);
+
+        std::vector<int64_t> dims = in.dims();
+        for (std::size_t i = 0; i < starts->size(); ++i) {
+            int64_t axis = axes ? (*axes)[i] : static_cast<int64_t>(i);
+            if (axis < 0) axis += rank;
+            if (axis < 0 || axis >= rank)
+                return core::Status::shape_error("Slice: axis out of range");
+            const auto a = static_cast<std::size_t>(axis);
+            if (in[a] == core::kDynamic) { dims[a] = core::kDynamic; continue; }
+
+            const int64_t step = steps ? (*steps)[i] : 1;
+            if (step <= 0)
+                return core::Status::unimplemented("Slice: non-positive steps not supported");
+            const int64_t dim = in[a];
+            auto norm = [dim](int64_t v) {
+                if (v < 0) v += dim;
+                return std::clamp<int64_t>(v, 0, dim);
+            };
+            const int64_t s = norm((*starts)[i]);
+            const int64_t e = norm((*ends)[i]);
+            dims[a] = s < e ? (e - s + step - 1) / step : 0;
+        }
+        return std::vector<core::Shape>{core::Shape(std::move(dims))};
+    };
+}
+
+// Pad (constant mode): "pads" holds rank begin values then rank end values.
+inline ShapeInferFn pad_shape() {
+    return [](const graph::Node& node,
+              const std::vector<core::Shape>& ins) -> core::Result<std::vector<core::Shape>> {
+        if (ins.empty()) return core::Status::shape_error("Pad needs a data input");
+        if (node.has_attr("mode") && node.attr<std::string>("mode") != "constant")
+            return core::Status::unimplemented("Pad: only 'constant' mode is supported");
+        const auto& in = ins[0];
+        const std::size_t rank = in.rank();
+
+        auto pads = graph::int_list_attr_or_input(node, "pads", 1);
+        if (!pads || pads->size() != 2 * rank)
+            return core::Status::shape_error("Pad: 'pads' must hold 2*rank values");
+
+        std::vector<int64_t> dims = in.dims();
+        for (std::size_t d = 0; d < rank; ++d) {
+            if ((*pads)[d] < 0 || (*pads)[rank + d] < 0)
+                return core::Status::unimplemented("Pad: negative pads not supported");
+            if (dims[d] != core::kDynamic)
+                dims[d] += (*pads)[d] + (*pads)[rank + d];
+        }
+        return std::vector<core::Shape>{core::Shape(std::move(dims))};
+    };
+}
+
+// Gather: out = data[:axis] + indices.shape + data[axis+1:]
+inline ShapeInferFn gather_shape() {
+    return [](const graph::Node& node,
+              const std::vector<core::Shape>& ins) -> core::Result<std::vector<core::Shape>> {
+        if (ins.size() < 2) return core::Status::shape_error("Gather needs data + indices");
+        const auto& data = ins[0];
+        const auto& idx  = ins[1];
+        const auto rank = static_cast<int64_t>(data.rank());
+        int64_t axis = node.has_attr("axis") ? node.attr<int64_t>("axis") : 0;
+        if (axis < 0) axis += rank;
+        if (axis < 0 || axis >= rank)
+            return core::Status::shape_error("Gather: axis out of range");
+
+        std::vector<int64_t> dims;
+        for (int64_t d = 0; d < axis; ++d) dims.push_back(data[static_cast<std::size_t>(d)]);
+        for (std::size_t d = 0; d < idx.rank(); ++d) dims.push_back(idx[d]);
+        for (int64_t d = axis + 1; d < rank; ++d) dims.push_back(data[static_cast<std::size_t>(d)]);
+        return std::vector<core::Shape>{core::Shape(std::move(dims))};
+    };
+}
+
+// Split: one shape per node output; sizes from "split" or an equal division.
+inline ShapeInferFn split_shape() {
+    return [](const graph::Node& node,
+              const std::vector<core::Shape>& ins) -> core::Result<std::vector<core::Shape>> {
+        if (ins.empty()) return core::Status::shape_error("Split needs a data input");
+        const auto& in = ins[0];
+        const auto rank = static_cast<int64_t>(in.rank());
+        int64_t axis = node.has_attr("axis") ? node.attr<int64_t>("axis") : 0;
+        if (axis < 0) axis += rank;
+        if (axis < 0 || axis >= rank)
+            return core::Status::shape_error("Split: axis out of range");
+        const auto a = static_cast<std::size_t>(axis);
+
+        const std::size_t n_out = std::max<std::size_t>(node.outputs().size(), 1);
+        std::vector<int64_t> sizes;
+        if (auto s = graph::int_list_attr_or_input(node, "split", 1)) {
+            sizes = std::move(*s);
+        } else {
+            if (in[a] == core::kDynamic || in[a] % static_cast<int64_t>(n_out) != 0)
+                return core::Status::shape_error("Split: axis dim not divisible by output count");
+            sizes.assign(n_out, in[a] / static_cast<int64_t>(n_out));
+        }
+
+        int64_t sum = 0;
+        std::vector<core::Shape> outs;
+        outs.reserve(sizes.size());
+        for (int64_t sz : sizes) {
+            std::vector<int64_t> dims = in.dims();
+            dims[a] = sz;
+            sum += sz;
+            outs.emplace_back(std::move(dims));
+        }
+        if (in[a] != core::kDynamic && sum != in[a])
+            return core::Status::shape_error("Split: sizes do not sum to the axis dim");
+        return outs;
+    };
+}
+
 } // namespace daedalus::analysis

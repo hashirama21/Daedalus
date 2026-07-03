@@ -28,6 +28,10 @@ ShapeInferenceEngine::ShapeInferenceEngine() {
     fns_[graph::OpCode::Unsqueeze] = unsqueeze_shape();
     fns_[graph::OpCode::Concat]    = concat_shape();
     fns_[graph::OpCode::Identity]  = elementwise_shape();
+    fns_[graph::OpCode::Slice]     = slice_shape();
+    fns_[graph::OpCode::Pad]       = pad_shape();
+    fns_[graph::OpCode::Gather]    = gather_shape();
+    fns_[graph::OpCode::Split]     = split_shape();
 }
 
 core::Result<std::vector<core::Shape>>

@@ -9,6 +9,7 @@
 #include "daedalus/core/logger.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -79,6 +80,14 @@ public:
         if (ctx.inputs.size() < 2)
             return core::Status::invalid_argument("Conv2d: need input + weight");
 
+        // Fused/folded BN carries scale, bias, mean, var as the last four
+        // inputs (appended by BatchNormFold / ConvBnReluFusion).
+        const bool fused_relu = ctx.node->op() == graph::OpCode::FusedConvBnRelu;
+        const bool has_bn = fused_relu || ctx.node->has_attr("has_folded_bn");
+        if (has_bn && ctx.inputs.size() < 6)
+            return core::Status::invalid_argument("Conv2d: BN parameter inputs missing");
+        const std::size_t data_inputs = ctx.inputs.size() - (has_bn ? 4 : 0);
+
         const auto* input  = static_cast<const float*>(ctx.inputs[0]);
         const auto* weight = static_cast<const float*>(ctx.inputs[1]);
         auto*       output = static_cast<float*>(ctx.outputs[0]);
@@ -123,12 +132,34 @@ public:
         }
 
         // Add bias if present
-        if (ctx.inputs.size() >= 3 && ctx.inputs[2]) {
+        if (data_inputs >= 3 && ctx.inputs[2]) {
             const auto* bias = static_cast<const float*>(ctx.inputs[2]);
             for (int n = 0; n < N; ++n)
                 for (int c = 0; c < C_out; ++c)
                     for (int i = 0; i < out_H * out_W; ++i)
                         output[((n * C_out + c) * out_H * out_W) + i] += bias[c]; // NOLINT
+        }
+
+        if (has_bn) {
+            const std::size_t base = ctx.inputs.size() - 4;
+            const auto* bn_scale = static_cast<const float*>(ctx.inputs[base]);
+            const auto* bn_bias  = static_cast<const float*>(ctx.inputs[base + 1]);
+            const auto* bn_mean  = static_cast<const float*>(ctx.inputs[base + 2]);
+            const auto* bn_var   = static_cast<const float*>(ctx.inputs[base + 3]);
+            const float eps = ctx.node->has_attr("bn_epsilon")
+                                  ? ctx.node->attr<float>("bn_epsilon") : 1e-5f;
+
+            for (int c = 0; c < C_out; ++c) {
+                const float a = bn_scale[c] / std::sqrt(bn_var[c] + eps);
+                const float b = bn_bias[c] - bn_mean[c] * a;
+                for (int n = 0; n < N; ++n) {
+                    float* p = output + (n * C_out + c) * out_H * out_W;
+                    for (int i = 0; i < out_H * out_W; ++i) {
+                        const float v = a * p[i] + b;
+                        p[i] = fused_relu ? std::max(0.0f, v) : v;
+                    }
+                }
+            }
         }
 
         return core::Status::make_ok();

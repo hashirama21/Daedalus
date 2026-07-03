@@ -9,7 +9,7 @@
 
 namespace daedalus::cpu::kernels {
 
-// ---- MaxPool2dKernel --------------------------------------------------------
+//  MaxPool2dKernel 
 class MaxPool2dKernel final : public IKernel {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return "cpu::MaxPool2d"; }
@@ -62,7 +62,7 @@ private:
     int kH_=2,kW_=2,stride_h_=2,stride_w_=2,pad_h_=0,pad_w_=0;
 };
 
-// ---- AvgPool2dKernel --------------------------------------------------------
+//  AvgPool2dKernel 
 class AvgPool2dKernel final : public IKernel {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return "cpu::AvgPool2d"; }
@@ -128,7 +128,7 @@ private:
     int kH_=2,kW_=2,stride_h_=2,stride_w_=2;
 };
 
-// ---- GlobalAvgPoolKernel ---------------------------------------------------
+//  GlobalAvgPoolKernel 
 class GlobalAvgPoolKernel final : public IKernel {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return "cpu::GlobalAvgPool"; }

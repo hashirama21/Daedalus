@@ -3,9 +3,8 @@
 // daedalus/optimizer/passes/conv_bn_relu_fusion.hpp
 // Fuses Conv → BatchNorm → Relu into FusedConvBnRelu.
 // The fused node keeps the BN parameters as extra inputs
-// (x, w, [b], scale, bias, mean, var) so a FusedConvBnRelu kernel can apply
-// them. Opt-in pass: the CPU backend does not register such a kernel yet,
-// so it is NOT part of the default session pipeline.
+// (x, w, [b], scale, bias, mean, var); the CPU Conv kernel applies the
+// per-channel affine and the ReLU clamp in the same pass over the output.
 
 #include "daedalus/optimizer/pass.hpp"
 #include "daedalus/core/logger.hpp"
@@ -22,6 +21,7 @@ public:
 
         for (auto* conv : topo) {
             if (conv->is_dead() || conv->op() != graph::OpCode::Conv) continue;
+            if (conv->has_attr("has_folded_bn")) continue;  // already carries BN params
             if (conv->outputs().size() != 1) continue;
 
             auto* conv_out = conv->output(0);

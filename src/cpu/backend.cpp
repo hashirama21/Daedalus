@@ -4,6 +4,7 @@
 #include "daedalus/cpu/kernels/conv.hpp"
 #include "daedalus/cpu/kernels/elementwise.hpp"
 #include "daedalus/cpu/kernels/matmul.hpp"
+#include "daedalus/cpu/kernels/normalization.hpp"
 #include "daedalus/cpu/kernels/pooling.hpp"
 #include "daedalus/cpu/kernels/reduce.hpp"
 #include "daedalus/cpu/kernels/shape_ops.hpp"
@@ -47,7 +48,9 @@ CpuBackend::CpuBackend() {
         add(graph::OpCode::Softmax,    [] { return std::make_unique<kernels::SoftmaxKernel>(); });
         add(graph::OpCode::LogSoftmax, [] { return std::make_unique<kernels::LogSoftmaxKernel>(); });
 
-        add(graph::OpCode::Conv,    [] { return std::make_unique<kernels::Conv2dKernel>(); });
+        add(graph::OpCode::Conv,            [] { return std::make_unique<kernels::Conv2dKernel>(); });
+        add(graph::OpCode::FusedConvBnRelu, [] { return std::make_unique<kernels::Conv2dKernel>(); });
+        add(graph::OpCode::BatchNorm,       [] { return std::make_unique<kernels::BatchNormKernel>(); });
 
         add(graph::OpCode::MaxPool,       [] { return std::make_unique<kernels::MaxPool2dKernel>(); });
         add(graph::OpCode::AvgPool,       [] { return std::make_unique<kernels::AvgPool2dKernel>(); });
@@ -60,6 +63,10 @@ CpuBackend::CpuBackend() {
         add(graph::OpCode::Identity,  [] { return std::make_unique<kernels::CopyKernel>(); });
         add(graph::OpCode::Transpose, [] { return std::make_unique<kernels::TransposeKernel>(); });
         add(graph::OpCode::Concat,    [] { return std::make_unique<kernels::ConcatKernel>(); });
+        add(graph::OpCode::Slice,     [] { return std::make_unique<kernels::SliceKernel>(); });
+        add(graph::OpCode::Pad,       [] { return std::make_unique<kernels::PadKernel>(); });
+        add(graph::OpCode::Gather,    [] { return std::make_unique<kernels::GatherKernel>(); });
+        add(graph::OpCode::Split,     [] { return std::make_unique<kernels::SplitKernel>(); });
 
         add(graph::OpCode::ReduceSum,  [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Sum,  "cpu::ReduceSum");  });
         add(graph::OpCode::ReduceMean, [] { return std::make_unique<kernels::ReduceKernel>(kernels::ReduceOp::Mean, "cpu::ReduceMean"); });

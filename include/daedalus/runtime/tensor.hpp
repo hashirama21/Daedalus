@@ -14,7 +14,7 @@
 
 namespace daedalus::runtime {
 
-// ---- Tensor -----------------------------------------------------------------
+//  Tensor -
 class Tensor {
 public:
     Tensor() = default;
@@ -42,7 +42,7 @@ public:
         return t;
     }
 
-    // ---- Accessors ----------------------------------------------------------
+    //  Accessors --
     [[nodiscard]] void*       data()      noexcept { return view_ptr_ ? view_ptr_ : data_.get(); }
     [[nodiscard]] const void* data() const noexcept { return view_ptr_ ? view_ptr_ : data_.get(); }
 
@@ -64,7 +64,7 @@ public:
         return shape_.num_elements();
     }
 
-    // ---- Fill helpers -------------------------------------------------------
+    //  Fill helpers 
     void fill_zero() { if (data()) std::memset(data(), 0, bytes_); }
 
     void fill_f32(float val) {
@@ -73,7 +73,7 @@ public:
         if (p && ne) for (std::size_t i = 0; i < *ne; ++i) p[i] = val;
     }
 
-    // ---- Copy ---------------------------------------------------------------
+    //  Copy 
     [[nodiscard]] core::Status copy_from(const Tensor& other) {
         if (other.bytes_ != bytes_)
             return core::Status::invalid_argument("Tensor size mismatch in copy_from");

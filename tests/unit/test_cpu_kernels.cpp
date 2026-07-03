@@ -1,6 +1,7 @@
 // tests/unit/test_cpu_kernels.cpp
 #include "daedalus/cpu/kernels/elementwise.hpp"
 #include "daedalus/cpu/kernels/matmul.hpp"
+#include "daedalus/cpu/kernels/normalization.hpp"
 #include "daedalus/cpu/kernels/shape_ops.hpp"
 #include "daedalus/cpu/kernels/softmax.hpp"
 #include "daedalus/graph/graph.hpp"
@@ -504,6 +505,132 @@ TEST(CopyKernel, ReshapePreservesData) {
     CopyKernel k;
     ASSERT_TRUE(k.execute(ctx).is_ok());
     for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(out[i], in[i]);
+}
+
+TEST(SliceKernel, OneDimensional) {
+    graph::Graph g("s");
+    auto* n = make_unary_node(g, graph::OpCode::Slice, {5}, {3});
+    n->set_attr<std::vector<int64_t>>("starts", {1});
+    n->set_attr<std::vector<int64_t>>("ends", {4});
+    memory::ArenaAllocator arena{1024};
+    float in[]  = {10, 11, 12, 13, 14};
+    float out[3] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=n, .arena=&arena};
+    SliceKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 11.f);
+    EXPECT_FLOAT_EQ(out[1], 12.f);
+    EXPECT_FLOAT_EQ(out[2], 13.f);
+}
+
+TEST(SliceKernel, TwoDimensionalWithSteps) {
+    graph::Graph g("s");
+    auto* n = make_unary_node(g, graph::OpCode::Slice, {2, 4}, {2, 2});
+    n->set_attr<std::vector<int64_t>>("starts", {0});
+    n->set_attr<std::vector<int64_t>>("ends", {4});
+    n->set_attr<std::vector<int64_t>>("axes", {1});
+    n->set_attr<std::vector<int64_t>>("steps", {2});
+    memory::ArenaAllocator arena{1024};
+    float in[]  = {0, 1, 2, 3, 4, 5, 6, 7};
+    float out[4] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=n, .arena=&arena};
+    SliceKernel k;
+    ASSERT_TRUE(k.prepare(*n).is_ok());
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 0.f);
+    EXPECT_FLOAT_EQ(out[1], 2.f);
+    EXPECT_FLOAT_EQ(out[2], 4.f);
+    EXPECT_FLOAT_EQ(out[3], 6.f);
+}
+
+TEST(PadKernel, ConstantMode) {
+    graph::Graph g("p");
+    auto* n = make_unary_node(g, graph::OpCode::Pad, {2, 2}, {3, 3});
+    n->set_attr<std::vector<int64_t>>("pads", {1, 0, 0, 1});
+    memory::ArenaAllocator arena{1024};
+    float in[]  = {1, 2, 3, 4};
+    float out[9] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=n, .arena=&arena};
+    PadKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    const float expected[] = {0, 0, 0,  1, 2, 0,  3, 4, 0};
+    for (int i = 0; i < 9; ++i) EXPECT_FLOAT_EQ(out[i], expected[i]);
+}
+
+TEST(GatherKernel, AxisZero) {
+    graph::Graph g("g");
+    auto* data = make_value(g, "d", {3, 2});
+    auto* idx  = g.create_value("i");
+    idx->set_type({core::DataType::Int64, core::DataType::Int64,
+                   core::Shape{2}, core::Layout::Linear});
+    auto* out = make_value(g, "o", {2, 2});
+    auto* n = g.create_node(graph::OpCode::Gather, "g");
+    n->add_input(data); n->add_input(idx); n->add_output(out);
+    out->set_producer(n);
+
+    memory::ArenaAllocator arena{1024};
+    float   d[] = {1, 2, 3, 4, 5, 6};
+    int64_t i[] = {2, 0};
+    float   o[4] = {};
+    const void* ips[] = {d, i}; void* ops[] = {o};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    GatherKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(o[0], 5.f);
+    EXPECT_FLOAT_EQ(o[1], 6.f);
+    EXPECT_FLOAT_EQ(o[2], 1.f);
+    EXPECT_FLOAT_EQ(o[3], 2.f);
+}
+
+TEST(SplitKernel, AxisOneTwoWays) {
+    graph::Graph g("s");
+    auto* in   = make_value(g, "in", {2, 4});
+    auto* out1 = make_value(g, "o1", {2, 2});
+    auto* out2 = make_value(g, "o2", {2, 2});
+    auto* n = g.create_node(graph::OpCode::Split, "s");
+    n->add_input(in); n->add_output(out1); n->add_output(out2);
+    out1->set_producer(n); out2->set_producer(n);
+    n->set_attr("axis", int64_t{1});
+
+    memory::ArenaAllocator arena{1024};
+    float src[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    float a[4] = {}, b[4] = {};
+    const void* ips[] = {src}; void* ops[] = {a, b};
+    KernelContext ctx{.inputs={ips,1}, .outputs={ops,2}, .node=n, .arena=&arena};
+    SplitKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(a[0], 0.f); EXPECT_FLOAT_EQ(a[1], 1.f);
+    EXPECT_FLOAT_EQ(a[2], 4.f); EXPECT_FLOAT_EQ(a[3], 5.f);
+    EXPECT_FLOAT_EQ(b[0], 2.f); EXPECT_FLOAT_EQ(b[1], 3.f);
+    EXPECT_FLOAT_EQ(b[2], 6.f); EXPECT_FLOAT_EQ(b[3], 7.f);
+}
+
+TEST(BatchNormKernel, PerChannelAffine) {
+    graph::Graph g("bn");
+    auto* x     = make_value(g, "x", {1, 2});
+    auto* scale = make_value(g, "s", {2});
+    auto* bias  = make_value(g, "b", {2});
+    auto* mean  = make_value(g, "m", {2});
+    auto* var   = make_value(g, "v", {2});
+    auto* out   = make_value(g, "o", {1, 2});
+    auto* n = g.create_node(graph::OpCode::BatchNorm, "bn");
+    for (auto* v : {x, scale, bias, mean, var}) n->add_input(v);
+    n->add_output(out);
+    out->set_producer(n);
+    n->set_attr("epsilon", 0.0f);
+
+    memory::ArenaAllocator arena{1024};
+    float xv[] = {1, 3}, sv[] = {2, 1}, bv[] = {0, 1}, mv[] = {1, 1}, vv[] = {1, 1};
+    float o[2] = {};
+    const void* ips[] = {xv, sv, bv, mv, vv}; void* ops[] = {o};
+    KernelContext ctx{.inputs={ips,5}, .outputs={ops,1}, .node=n, .arena=&arena};
+    BatchNormKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(o[0], 0.f);  // 2*(1-1)/1 + 0
+    EXPECT_FLOAT_EQ(o[1], 3.f);  // 1*(3-1)/1 + 1
 }
 
 TEST(SoftmaxKernel, NonLastAxisIsUnimplemented) {

@@ -17,7 +17,7 @@
 
 namespace daedalus::parser {
 
-// ---- OnnxParser -------------------------------------------------------------
+//  OnnxParser -
 class OnnxParser {
 public:
     OnnxParser() = default;

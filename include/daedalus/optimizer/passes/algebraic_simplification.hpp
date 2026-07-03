@@ -55,7 +55,7 @@ public:
                 }
             }
 
-            // --- Identity elimination: x + 0 -> x, x * 1 -> x ---------------
+            // --- Identity elimination: x + 0 -> x, x * 1 -> x ---
             if ((node->op() == graph::OpCode::Add || node->op() == graph::OpCode::Mul) &&
                 node->inputs().size() == 2 && node->outputs().size() == 1) {
 
