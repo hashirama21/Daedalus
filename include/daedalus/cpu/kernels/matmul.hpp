@@ -5,6 +5,7 @@
 // broadcasting of the batch dimensions; 1-D operands return Unimplemented.
 // Future: BLIS micro-kernel or OpenBLAS.
 
+#include "daedalus/core/parallel.hpp"
 #include "daedalus/cpu/kernel.hpp"
 #include "daedalus/cpu/kernels/broadcast.hpp"
 
@@ -72,14 +73,22 @@ public:
         const std::size_t mat_c = M_ * N_;
 
         std::memset(C, 0, plan_.total * mat_c * sizeof(float));
+        const std::size_t row_grain =
+            std::max<std::size_t>(1, 32768 / std::max<std::size_t>(1, K_ * N_));
+        const int num_threads = ctx.num_threads;
         plan_.for_each_span(
             [&](std::size_t oo, std::size_t oa, std::size_t ob,
                 std::size_t count, std::size_t sa, std::size_t sb) {
-                for (std::size_t j = 0; j < count; ++j)
-                    detail::gemm_accumulate(A + (oa + j * sa) * mat_a,
-                                            B + (ob + j * sb) * mat_b,
-                                            C + (oo + j) * mat_c,
-                                            M_, K_, N_);
+                for (std::size_t j = 0; j < count; ++j) {
+                    const float* Aj = A + (oa + j * sa) * mat_a;
+                    const float* Bj = B + (ob + j * sb) * mat_b;
+                    float*       Cj = C + (oo + j) * mat_c;
+                    core::parallel_for(M_, row_grain, num_threads,
+                        [&](std::size_t r0, std::size_t r1) {
+                            detail::gemm_accumulate(Aj + r0 * K_, Bj, Cj + r0 * N_,
+                                                    r1 - r0, K_, N_);
+                        });
+                }
             });
         return core::Status::make_ok();
     }
@@ -197,7 +206,12 @@ public:
 
         if (!transA && !transB) {
             if (alpha == 1.0f) {
-                detail::gemm_accumulate(A, B, Y, M, K, N);
+                const std::size_t row_grain =
+                    std::max<std::size_t>(1, 32768 / std::max<std::size_t>(1, K * N));
+                core::parallel_for(M, row_grain, ctx.num_threads,
+                    [&](std::size_t r0, std::size_t r1) {
+                        detail::gemm_accumulate(A + r0 * K, B, Y + r0 * N, r1 - r0, K, N);
+                    });
             } else {
                 for (std::size_t i = 0; i < M; ++i)
                     for (std::size_t k = 0; k < K; ++k) {

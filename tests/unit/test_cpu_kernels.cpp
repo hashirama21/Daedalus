@@ -2,12 +2,14 @@
 #include "daedalus/cpu/kernels/elementwise.hpp"
 #include "daedalus/cpu/kernels/matmul.hpp"
 #include "daedalus/cpu/kernels/normalization.hpp"
+#include "daedalus/cpu/kernels/pooling.hpp"
 #include "daedalus/cpu/kernels/shape_ops.hpp"
 #include "daedalus/cpu/kernels/softmax.hpp"
 #include "daedalus/graph/graph.hpp"
 #include "daedalus/memory/arena.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
+#include <vector>
 
 using namespace daedalus;
 using namespace daedalus::cpu;
@@ -631,6 +633,191 @@ TEST(BatchNormKernel, PerChannelAffine) {
     ASSERT_TRUE(k.execute(ctx).is_ok());
     EXPECT_FLOAT_EQ(o[0], 0.f);  // 2*(1-1)/1 + 0
     EXPECT_FLOAT_EQ(o[1], 3.f);  // 1*(3-1)/1 + 1
+}
+
+TEST(LeakyReluKernel, UsesAlphaAttribute) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::LeakyRelu, 1, {2});
+    fx.node->set_attr("alpha", 0.1f);
+    float in[]  = {-10.f, 5.f};
+    float out[2] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    LeakyReluKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], -1.f);
+    EXPECT_FLOAT_EQ(out[1], 5.f);
+}
+
+TEST(GeluKernel, MatchesErfFormula) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Gelu, 1, {3});
+    float in[]  = {-1.f, 0.f, 1.f};
+    float out[3] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    GeluKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    for (int i = 0; i < 3; ++i) {
+        const float expected =
+            0.5f * in[i] * (1.0f + std::erf(in[i] / std::sqrt(2.0f)));
+        EXPECT_NEAR(out[i], expected, 1e-6f);
+    }
+    EXPECT_FLOAT_EQ(out[1], 0.f);
+}
+
+TEST(SiluKernel, MatchesSigmoidFormula) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Silu, 1, {2});
+    float in[]  = {1.f, -2.f};
+    float out[2] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    SiluKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_NEAR(out[0], 1.f / (1.f + std::exp(-1.f)), 1e-6f);
+    EXPECT_NEAR(out[1], -2.f / (1.f + std::exp(2.f)), 1e-6f);
+}
+
+TEST(HardSwishKernel, PiecewiseValues) {
+    KernelFixture fx;
+    fx.setup(graph::OpCode::HardSwish, 1, {3});
+    float in[]  = {-4.f, 1.5f, 6.f};
+    float out[3] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=fx.node, .arena=&fx.arena};
+    HardSwishKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 0.f);
+    EXPECT_FLOAT_EQ(out[1], 1.125f);
+    EXPECT_FLOAT_EQ(out[2], 6.f);
+}
+
+TEST(PreluKernel, SlopeBroadcastsOverRows) {
+    graph::Graph g("prelu");
+    auto* n = make_binary_node(g, graph::OpCode::Prelu, {2, 3}, {3}, {2, 3});
+    memory::ArenaAllocator arena{1024};
+    float x[] = {-1, -1, -1, 2, -2, 4};
+    float s[] = {0.1f, 0.2f, 0.5f};
+    float out[6] = {};
+    const void* ips[] = {x, s}; void* ops[] = {out};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    PreluKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], -0.1f);
+    EXPECT_FLOAT_EQ(out[1], -0.2f);
+    EXPECT_FLOAT_EQ(out[2], -0.5f);
+    EXPECT_FLOAT_EQ(out[3], 2.f);
+    EXPECT_FLOAT_EQ(out[4], -0.4f);
+    EXPECT_FLOAT_EQ(out[5], 4.f);
+}
+
+TEST(LayerNormKernel, NormalisesLastDim) {
+    graph::Graph g("ln");
+    auto* x     = make_value(g, "x", {2, 3});
+    auto* scale = make_value(g, "s", {3});
+    auto* bias  = make_value(g, "b", {3});
+    auto* out   = make_value(g, "o", {2, 3});
+    auto* n = g.create_node(graph::OpCode::LayerNorm, "ln");
+    for (auto* v : {x, scale, bias}) n->add_input(v);
+    n->add_output(out);
+    out->set_producer(n);
+    n->set_attr("epsilon", 0.0f);
+
+    memory::ArenaAllocator arena{1024};
+    float xv[] = {1, 2, 3, 2, 4, 6};
+    float sv[] = {1, 1, 1};
+    float bv[] = {0, 0, 0};
+    float o[6] = {};
+    const void* ips[] = {xv, sv, bv}; void* ops[] = {o};
+    KernelContext ctx{.inputs={ips,3}, .outputs={ops,1}, .node=n, .arena=&arena};
+    LayerNormKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+
+    const float inv = 1.f / std::sqrt(2.f / 3.f);
+    EXPECT_NEAR(o[0], -inv, 1e-5f);
+    EXPECT_NEAR(o[1], 0.f, 1e-5f);
+    EXPECT_NEAR(o[2], inv, 1e-5f);
+    const float inv2 = 1.f / std::sqrt(8.f / 3.f);
+    EXPECT_NEAR(o[3], -2.f * inv2, 1e-5f);
+    EXPECT_NEAR(o[4], 0.f, 1e-5f);
+    EXPECT_NEAR(o[5], 2.f * inv2, 1e-5f);
+}
+
+TEST(GlobalMaxPoolKernel, PerChannelMax) {
+    graph::Graph g("gmp");
+    auto* n = make_unary_node(g, graph::OpCode::GlobalMaxPool, {1, 2, 2, 2}, {1, 2, 1, 1});
+    memory::ArenaAllocator arena{1024};
+    float in[]  = {1, 5, 3, 2,   -7, -1, -3, -9};
+    float out[2] = {};
+    const void* ip = in; void* op = out;
+    KernelContext ctx{.inputs={&ip,1}, .outputs={&op,1}, .node=n, .arena=&arena};
+    GlobalMaxPoolKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_FLOAT_EQ(out[0], 5.f);
+    EXPECT_FLOAT_EQ(out[1], -1.f);
+}
+
+TEST(ParallelExecution, LargeAddMatchesSerial) {
+    constexpr std::size_t kN = 100000;
+    KernelFixture fx;
+    fx.setup(graph::OpCode::Add, 2, {static_cast<int64_t>(kN)});
+    std::vector<float> a(kN), b(kN), serial(kN), parallel(kN);
+    for (std::size_t i = 0; i < kN; ++i) {
+        a[i] = static_cast<float>(i);
+        b[i] = 2.0f * static_cast<float>(i);
+    }
+    const void* ips[] = {a.data(), b.data()};
+    AddKernel k;
+
+    void* ops1[] = {serial.data()};
+    KernelContext c1{.inputs={ips,2}, .outputs={ops1,1}, .node=fx.node,
+                     .arena=&fx.arena, .num_threads=1};
+    ASSERT_TRUE(k.execute(c1).is_ok());
+
+    void* ops4[] = {parallel.data()};
+    KernelContext c4{.inputs={ips,2}, .outputs={ops4,1}, .node=fx.node,
+                     .arena=&fx.arena, .num_threads=4};
+    ASSERT_TRUE(k.execute(c4).is_ok());
+
+    for (std::size_t i = 0; i < kN; ++i) {
+        ASSERT_FLOAT_EQ(parallel[i], serial[i]);
+        ASSERT_FLOAT_EQ(parallel[i], 3.0f * static_cast<float>(i));
+    }
+}
+
+TEST(ParallelExecution, MatMulMatchesSerial) {
+    constexpr int64_t kDim = 64;
+    graph::Graph g("mm");
+    auto* a   = make_value(g, "a", {kDim, kDim});
+    auto* b   = make_value(g, "b", {kDim, kDim});
+    auto* out = make_value(g, "out", {kDim, kDim});
+    auto* n = g.create_node(graph::OpCode::MatMul, "mm");
+    n->add_input(a); n->add_input(b); n->add_output(out);
+    out->set_producer(n);
+
+    memory::ArenaAllocator arena{1024};
+    const std::size_t total = kDim * kDim;
+    std::vector<float> A(total), B(total), serial(total), parallel(total);
+    for (std::size_t i = 0; i < total; ++i) {
+        A[i] = static_cast<float>(i % 7) - 3.0f;
+        B[i] = static_cast<float>(i % 5) - 2.0f;
+    }
+    const void* ips[] = {A.data(), B.data()};
+    NaiveMatMulKernel k;
+
+    void* ops1[] = {serial.data()};
+    KernelContext c1{.inputs={ips,2}, .outputs={ops1,1}, .node=n,
+                     .arena=&arena, .num_threads=1};
+    ASSERT_TRUE(k.execute(c1).is_ok());
+
+    void* ops4[] = {parallel.data()};
+    KernelContext c4{.inputs={ips,2}, .outputs={ops4,1}, .node=n,
+                     .arena=&arena, .num_threads=4};
+    ASSERT_TRUE(k.execute(c4).is_ok());
+
+    for (std::size_t i = 0; i < total; ++i)
+        ASSERT_FLOAT_EQ(parallel[i], serial[i]);
 }
 
 TEST(SoftmaxKernel, NonLastAxisIsUnimplemented) {

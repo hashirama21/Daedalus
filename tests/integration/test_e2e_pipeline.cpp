@@ -198,3 +198,27 @@ TEST(E2E, MlpInferenceProducesExpectedValues) {
     EXPECT_FLOAT_EQ(out2.data_as<float>()[0], p[0]);
     EXPECT_FLOAT_EQ(out2.data_as<float>()[1], p[1]);
 }
+
+TEST(E2E, MultiThreadedSessionMatchesSerial) {
+    auto run_mlp = [](int num_threads, float* result) {
+        runtime::SessionOptions opts;
+        opts.num_threads = num_threads;
+        runtime::InferenceSession session{opts};
+        session.set_graph(build_mlp());
+        ASSERT_TRUE(session.optimise().is_ok());
+
+        runtime::Tensor x(core::Shape{1, 2}, core::DataType::Float32);
+        x.data_as<float>()[0] = 1.f;
+        x.data_as<float>()[1] = -2.f;
+        runtime::Tensor out(core::Shape{1, 2}, core::DataType::Float32);
+        ASSERT_TRUE(session.run(x, out).is_ok());
+        result[0] = out.data_as<float>()[0];
+        result[1] = out.data_as<float>()[1];
+    };
+
+    float serial[2] = {}, threaded[2] = {};
+    run_mlp(1, serial);
+    run_mlp(4, threaded);
+    EXPECT_FLOAT_EQ(threaded[0], serial[0]);
+    EXPECT_FLOAT_EQ(threaded[1], serial[1]);
+}

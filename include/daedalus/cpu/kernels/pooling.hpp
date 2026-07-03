@@ -128,12 +128,34 @@ private:
     int kH_=2,kW_=2,stride_h_=2,stride_w_=2;
 };
 
-//  GlobalAvgPoolKernel 
+//  GlobalAvgPoolKernel
 class GlobalAvgPoolKernel final : public IKernel {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return "cpu::GlobalAvgPool"; }
     [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
         return AvgPool2dKernel::global_avg(ctx);
+    }
+};
+
+//  GlobalMaxPoolKernel
+class GlobalMaxPoolKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::GlobalMaxPool"; }
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.empty() || ctx.outputs.empty())
+            return core::Status::invalid_argument("GlobalMaxPool: need 1 input 1 output");
+        const auto* in  = static_cast<const float*>(ctx.inputs[0]);
+        auto*       out = static_cast<float*>(ctx.outputs[0]);
+        const auto& is  = ctx.node->input(0)->shape();
+        if (is.rank() < 4) return core::Status::shape_error("GlobalMaxPool: 4D required");
+        int N=static_cast<int>(is[0]),C=static_cast<int>(is[1]);
+        int H=static_cast<int>(is[2]),W=static_cast<int>(is[3]);
+        for (int n=0;n<N;++n) for (int c=0;c<C;++c) {
+            float mx = -std::numeric_limits<float>::infinity();
+            for (int i=0;i<H*W;++i) mx = std::max(mx, in[(n*C+c)*H*W+i]);
+            out[n*C+c] = mx;
+        }
+        return core::Status::make_ok();
     }
 };
 

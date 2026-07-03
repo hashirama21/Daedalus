@@ -37,10 +37,15 @@ CpuBackend::CpuBackend() {
         add(graph::OpCode::Exp,     [] { return std::make_unique<kernels::ExpKernel>(); });
         add(graph::OpCode::Log,     [] { return std::make_unique<kernels::LogKernel>(); });
 
-        add(graph::OpCode::Relu,    [] { return std::make_unique<kernels::ReluKernel>(); });
-        add(graph::OpCode::Relu6,   [] { return std::make_unique<kernels::Relu6Kernel>(); });
-        add(graph::OpCode::Sigmoid, [] { return std::make_unique<kernels::SigmoidKernel>(); });
-        add(graph::OpCode::Tanh,    [] { return std::make_unique<kernels::TanhKernel>(); });
+        add(graph::OpCode::Relu,      [] { return std::make_unique<kernels::ReluKernel>(); });
+        add(graph::OpCode::Relu6,     [] { return std::make_unique<kernels::Relu6Kernel>(); });
+        add(graph::OpCode::Sigmoid,   [] { return std::make_unique<kernels::SigmoidKernel>(); });
+        add(graph::OpCode::Tanh,      [] { return std::make_unique<kernels::TanhKernel>(); });
+        add(graph::OpCode::Gelu,      [] { return std::make_unique<kernels::GeluKernel>(); });
+        add(graph::OpCode::Silu,      [] { return std::make_unique<kernels::SiluKernel>(); });
+        add(graph::OpCode::HardSwish, [] { return std::make_unique<kernels::HardSwishKernel>(); });
+        add(graph::OpCode::LeakyRelu, [] { return std::make_unique<kernels::LeakyReluKernel>(); });
+        add(graph::OpCode::Prelu,     [] { return std::make_unique<kernels::PreluKernel>(); });
 
         add(graph::OpCode::MatMul,  [] { return std::make_unique<kernels::NaiveMatMulKernel>(); });
         add(graph::OpCode::Gemm,    [] { return std::make_unique<kernels::GemmKernel>(); });
@@ -51,10 +56,12 @@ CpuBackend::CpuBackend() {
         add(graph::OpCode::Conv,            [] { return std::make_unique<kernels::Conv2dKernel>(); });
         add(graph::OpCode::FusedConvBnRelu, [] { return std::make_unique<kernels::Conv2dKernel>(); });
         add(graph::OpCode::BatchNorm,       [] { return std::make_unique<kernels::BatchNormKernel>(); });
+        add(graph::OpCode::LayerNorm,       [] { return std::make_unique<kernels::LayerNormKernel>(); });
 
         add(graph::OpCode::MaxPool,       [] { return std::make_unique<kernels::MaxPool2dKernel>(); });
         add(graph::OpCode::AvgPool,       [] { return std::make_unique<kernels::AvgPool2dKernel>(); });
         add(graph::OpCode::GlobalAvgPool, [] { return std::make_unique<kernels::GlobalAvgPoolKernel>(); });
+        add(graph::OpCode::GlobalMaxPool, [] { return std::make_unique<kernels::GlobalMaxPoolKernel>(); });
 
         add(graph::OpCode::Reshape,   [] { return std::make_unique<kernels::CopyKernel>(); });
         add(graph::OpCode::Flatten,   [] { return std::make_unique<kernels::CopyKernel>(); });

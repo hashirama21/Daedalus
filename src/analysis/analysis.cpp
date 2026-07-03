@@ -11,7 +11,7 @@ ShapeInferenceEngine::ShapeInferenceEngine() {
         fns_[op] = broadcast_binary_shape();
     }
     for (auto op : {
-            graph::OpCode::Relu, graph::OpCode::Relu6,
+            graph::OpCode::Relu, graph::OpCode::Relu6, graph::OpCode::Prelu,
             graph::OpCode::LeakyRelu, graph::OpCode::Sigmoid, graph::OpCode::Tanh,
             graph::OpCode::Gelu, graph::OpCode::Silu, graph::OpCode::Abs,
             graph::OpCode::Sqrt, graph::OpCode::Exp, graph::OpCode::Log,

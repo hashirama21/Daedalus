@@ -58,7 +58,7 @@ flowchart TD
 
     subgraph CPU["CPU Backend"]
         KR["KernelRegistry\nFactory · call_once thread-safe"]
-        K["Conv / FusedConvBnRelu · BatchNorm\nMatMul (batched) · Gemm · Softmax\nElementWise (broadcast, AVX2) · Reduce · Pool\nTranspose · Concat · Slice · Pad · Gather · Split · Copy"]
+        K["Conv / FusedConvBnRelu · BatchNorm · LayerNorm\nMatMul (batched) · Gemm · Softmax · Reduce · Pool\nElementWise + activations (broadcast, AVX2, threaded)\nTranspose · Concat · Slice · Pad · Gather · Split · Copy"]
         KR --> K
     end
 
@@ -135,9 +135,10 @@ ctest --test-dir build --output-on-failure
 - [x] Tensor constant evaluator (folds any op with a CPU kernel over constant inputs)
 - [x] Slice / Pad / Gather / Split kernels (attrs or constant tensor inputs)
 - [x] BatchNorm kernel + fused Conv+BN(+Relu) — fusion passes in the default pipeline
-- [ ] Full ONNX opset coverage (ConvTranspose, LayerNorm, Gemm variants, attention…)
+- [x] Activation kernels: LeakyRelu / Prelu (broadcast) / Gelu / Silu / HardSwish + LayerNorm + GlobalMaxPool
+- [x] Multi-threaded execution (`parallel_for` fork-join: elementwise spans, GEMM rows, Conv output channels, norm rows)
+- [ ] Full ONNX opset coverage (ConvTranspose, GroupNorm/InstanceNorm, attention…)
 - [ ] Layout transpose insertion / removal pass
-- [ ] Multi-threaded execution (`num_threads` is plumbed but kernels are single-threaded)
 - [ ] CUDA backend (cuBLAS, cuDNN + custom kernels)
 - [ ] INT8 quantisation pass (PTQ with calibration)
 - [ ] JIT code generation for hot sub-graphs

@@ -5,6 +5,7 @@
 // Binary ops support ONNX multidirectional broadcasting via a precomputed
 // BroadcastPlan; incompatible shapes fail with ShapeError.
 
+#include "daedalus/core/parallel.hpp"
 #include "daedalus/cpu/kernel.hpp"
 #include "daedalus/cpu/kernels/broadcast.hpp"
 
@@ -19,6 +20,8 @@
 #endif
 
 namespace daedalus::cpu::kernels {
+
+inline constexpr std::size_t kElementwiseGrain = 16 * 1024;
 
 namespace detail {
 
@@ -85,7 +88,10 @@ public:
         auto*       out = static_cast<float*>(ctx.outputs[0]);
 
         if (node.input(0)->shape() == out_shape && node.input(1)->shape() == out_shape) {
-            apply_span(a, 1, b, 1, out, *ne);
+            core::parallel_for(*ne, kElementwiseGrain, ctx.num_threads,
+                [a, b, out](std::size_t lo, std::size_t hi) {
+                    apply_span(a + lo, 1, b + lo, 1, out + lo, hi - lo);
+                });
             return core::Status::make_ok();
         }
 
@@ -167,16 +173,22 @@ public:
         const auto* in  = static_cast<const float*>(ctx.inputs[0]);
         auto*       out = static_cast<float*>(ctx.outputs[0]);
 
-        std::size_t i = 0;
+        core::parallel_for(n, kElementwiseGrain, ctx.num_threads,
+            [in, out](std::size_t lo, std::size_t hi) { apply_range(in, out, lo, hi); });
+        return core::Status::make_ok();
+    }
+
+private:
+    static void apply_range(const float* in, float* out, std::size_t i, std::size_t end) {
 #ifdef DAEDALUS_HAVE_AVX2
         if constexpr (detail::HasAvx2Unary<Op>) {
-            for (const std::size_t simd_n = n & ~std::size_t{7}; i < simd_n; i += 8) {
+            for (const std::size_t simd_end = i + ((end - i) & ~std::size_t{7});
+                 i < simd_end; i += 8) {
                 _mm256_storeu_ps(out + i, Op::apply(_mm256_loadu_ps(in + i)));
             }
         }
 #endif
-        for (; i < n; ++i) out[i] = Op::apply(in[i]);
-        return core::Status::make_ok();
+        for (; i < end; ++i) out[i] = Op::apply(in[i]);
     }
 };
 
@@ -268,18 +280,68 @@ struct LogOp {
     static float apply(float x) noexcept { return std::log(x); }
 };
 
-using AddKernel     = BinaryElementwiseKernel<AddOp>;
-using SubKernel     = BinaryElementwiseKernel<SubOp>;
-using MulKernel     = BinaryElementwiseKernel<MulOp>;
-using DivKernel     = BinaryElementwiseKernel<DivOp>;
-using ReluKernel    = UnaryElementwiseKernel<ReluOp>;
-using Relu6Kernel   = UnaryElementwiseKernel<Relu6Op>;
-using SigmoidKernel = UnaryElementwiseKernel<SigmoidOp>;
-using TanhKernel    = UnaryElementwiseKernel<TanhOp>;
-using NegKernel     = UnaryElementwiseKernel<NegOp>;
-using AbsKernel     = UnaryElementwiseKernel<AbsOp>;
-using SqrtKernel    = UnaryElementwiseKernel<SqrtOp>;
-using ExpKernel     = UnaryElementwiseKernel<ExpOp>;
-using LogKernel     = UnaryElementwiseKernel<LogOp>;
+struct GeluOp {
+    static constexpr std::string_view kName = "cpu::Gelu";
+    static float apply(float x) noexcept {
+        return 0.5f * x * (1.0f + std::erf(x * 0.7071067811865475f));
+    }
+};
+
+struct SiluOp {
+    static constexpr std::string_view kName = "cpu::Silu";
+    static float apply(float x) noexcept { return x / (1.0f + std::exp(-x)); }
+};
+
+struct HardSwishOp {
+    static constexpr std::string_view kName = "cpu::HardSwish";
+    static float apply(float x) noexcept {
+        return x * std::clamp(x / 6.0f + 0.5f, 0.0f, 1.0f);
+    }
+};
+
+// ONNX PRelu: slope broadcasts unidirectionally into x ([C,1,1] for NCHW).
+struct PreluOp {
+    static constexpr std::string_view kName = "cpu::Prelu";
+    static float apply(float x, float slope) noexcept { return x < 0.0f ? slope * x : x; }
+};
+
+using AddKernel       = BinaryElementwiseKernel<AddOp>;
+using SubKernel       = BinaryElementwiseKernel<SubOp>;
+using MulKernel       = BinaryElementwiseKernel<MulOp>;
+using DivKernel       = BinaryElementwiseKernel<DivOp>;
+using PreluKernel     = BinaryElementwiseKernel<PreluOp>;
+using ReluKernel      = UnaryElementwiseKernel<ReluOp>;
+using Relu6Kernel     = UnaryElementwiseKernel<Relu6Op>;
+using SigmoidKernel   = UnaryElementwiseKernel<SigmoidOp>;
+using TanhKernel      = UnaryElementwiseKernel<TanhOp>;
+using NegKernel       = UnaryElementwiseKernel<NegOp>;
+using AbsKernel       = UnaryElementwiseKernel<AbsOp>;
+using SqrtKernel      = UnaryElementwiseKernel<SqrtOp>;
+using ExpKernel       = UnaryElementwiseKernel<ExpOp>;
+using LogKernel       = UnaryElementwiseKernel<LogOp>;
+using GeluKernel      = UnaryElementwiseKernel<GeluOp>;
+using SiluKernel      = UnaryElementwiseKernel<SiluOp>;
+using HardSwishKernel = UnaryElementwiseKernel<HardSwishOp>;
+
+// LeakyRelu carries its slope as a node attribute (default 0.01).
+class LeakyReluKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::LeakyRelu"; }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        DAEDALUS_ASSIGN_OR_RETURN(n, detail::elementwise_size(ctx, 1, name()));
+        const float alpha = ctx.node->has_attr("alpha")
+                                ? ctx.node->attr<float>("alpha") : 0.01f;
+
+        const auto* in  = static_cast<const float*>(ctx.inputs[0]);
+        auto*       out = static_cast<float*>(ctx.outputs[0]);
+        core::parallel_for(n, kElementwiseGrain, ctx.num_threads,
+            [in, out, alpha](std::size_t lo, std::size_t hi) {
+                for (std::size_t i = lo; i < hi; ++i)
+                    out[i] = in[i] < 0.0f ? alpha * in[i] : in[i];
+            });
+        return core::Status::make_ok();
+    }
+};
 
 } // namespace daedalus::cpu::kernels

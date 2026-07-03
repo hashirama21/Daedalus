@@ -5,6 +5,7 @@
 //   2. Direct         (simple loops, good for 1x1 or small input)
 // Strategy is selected in prepare() based on kernel dimensions.
 
+#include "daedalus/core/parallel.hpp"
 #include "daedalus/cpu/kernel.hpp"
 #include "daedalus/core/logger.hpp"
 
@@ -120,7 +121,12 @@ public:
         auto ne = out_shape.num_elements();
         if (ne) std::memset(output, 0, *ne * sizeof(float));
 
-        // im2col + GEMM per batch
+        // im2col + GEMM per batch; the GEMM parallelises over output channels
+        // (disjoint output rows), im2col stays serial (shared col buffer).
+        const std::size_t gemm_k = static_cast<std::size_t>(C_in * kH * kW);
+        const std::size_t gemm_n = static_cast<std::size_t>(out_H * out_W);
+        const std::size_t row_grain =
+            std::max<std::size_t>(1, 32768 / std::max<std::size_t>(1, gemm_k * gemm_n));
         for (int n = 0; n < N; ++n) {
             std::memset(col, 0, col_size * sizeof(float));
             im2col(input + n * C_in * H * W, col, 1, C_in, H, W,
@@ -128,7 +134,12 @@ public:
             // weight: [C_out, C_in*kH*kW], col: [C_in*kH*kW, out_H*out_W]
             // output[n]: [C_out, out_H*out_W]
             float* out_n = output + n * C_out * out_H * out_W;
-            sgemm(weight, col, out_n, C_out, C_in * kH * kW, out_H * out_W);
+            core::parallel_for(static_cast<std::size_t>(C_out), row_grain, ctx.num_threads,
+                [&](std::size_t c0, std::size_t c1) {
+                    sgemm(weight + c0 * gemm_k, col, out_n + c0 * gemm_n,
+                          static_cast<int>(c1 - c0), static_cast<int>(gemm_k),
+                          static_cast<int>(gemm_n));
+                });
         }
 
         // Add bias if present
