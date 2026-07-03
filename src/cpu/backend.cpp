@@ -55,8 +55,11 @@ CpuBackend::CpuBackend() {
 
         add(graph::OpCode::Conv,            [] { return std::make_unique<kernels::Conv2dKernel>(); });
         add(graph::OpCode::FusedConvBnRelu, [] { return std::make_unique<kernels::Conv2dKernel>(); });
+        add(graph::OpCode::ConvTranspose,   [] { return std::make_unique<kernels::ConvTransposeKernel>(); });
         add(graph::OpCode::BatchNorm,       [] { return std::make_unique<kernels::BatchNormKernel>(); });
         add(graph::OpCode::LayerNorm,       [] { return std::make_unique<kernels::LayerNormKernel>(); });
+        add(graph::OpCode::InstanceNorm,    [] { return std::make_unique<kernels::InstanceNormKernel>(); });
+        add(graph::OpCode::GroupNorm,       [] { return std::make_unique<kernels::GroupNormKernel>(); });
 
         add(graph::OpCode::MaxPool,       [] { return std::make_unique<kernels::MaxPool2dKernel>(); });
         add(graph::OpCode::AvgPool,       [] { return std::make_unique<kernels::AvgPool2dKernel>(); });

@@ -233,6 +233,28 @@ TEST(ShapeInference, SplitShapes) {
     EXPECT_EQ(r.value()[1], Shape({2, 4}));
 }
 
+TEST(ShapeInference, ConvSpatialDims) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::Conv, "c");
+    n->set_attr<std::vector<int64_t>>("strides", {2, 2});
+    n->set_attr<std::vector<int64_t>>("pads", {1, 1});
+    analysis::ShapeInferenceEngine eng;
+    auto r = eng.infer_node(*n, {Shape{1, 3, 8, 8}, Shape{16, 3, 3, 3}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({1, 16, 4, 4}));
+}
+
+TEST(ShapeInference, ConvTransposeSpatialDims) {
+    Graph g("t");
+    auto* n = g.create_node(OpCode::ConvTranspose, "ct");
+    n->set_attr<std::vector<int64_t>>("strides", {2, 2});
+    n->set_attr<std::vector<int64_t>>("pads", {1, 1});
+    analysis::ShapeInferenceEngine eng;
+    auto r = eng.infer_node(*n, {Shape{1, 16, 4, 4}, Shape{16, 3, 3, 3}});
+    ASSERT_TRUE(r.is_ok());
+    EXPECT_EQ(r.value()[0], Shape({1, 3, 7, 7}));
+}
+
 TEST(ShapeInference, ReshapeAttribute) {
     auto g = std::make_unique<Graph>("reshape_test");
     auto* x = g->create_value("x");

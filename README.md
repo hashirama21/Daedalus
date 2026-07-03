@@ -137,7 +137,8 @@ ctest --test-dir build --output-on-failure
 - [x] BatchNorm kernel + fused Conv+BN(+Relu) — fusion passes in the default pipeline
 - [x] Activation kernels: LeakyRelu / Prelu (broadcast) / Gelu / Silu / HardSwish + LayerNorm + GlobalMaxPool
 - [x] Multi-threaded execution (`parallel_for` fork-join: elementwise spans, GEMM rows, Conv output channels, norm rows)
-- [ ] Full ONNX opset coverage (ConvTranspose, GroupNorm/InstanceNorm, attention…)
+- [x] ConvTranspose, InstanceNorm, GroupNorm kernels + Conv/ConvTranspose shape inference
+- [ ] Full ONNX opset coverage (Expand/Tile, attention, integer dtypes…)
 - [ ] Layout transpose insertion / removal pass
 - [ ] CUDA backend (cuBLAS, cuDNN + custom kernels)
 - [ ] INT8 quantisation pass (PTQ with calibration)

@@ -145,4 +145,155 @@ public:
     }
 };
 
+// InstanceNorm: statistics per (n, c) over the spatial dims;
+// scale/bias are per channel.
+
+class InstanceNormKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::InstanceNorm"; }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.size() < 3 || ctx.outputs.empty())
+            return core::Status::invalid_argument(
+                "InstanceNorm: need x, scale, bias and 1 output");
+        const auto* node = ctx.node;
+        if (!node || node->inputs().size() < 3 || node->outputs().empty())
+            return core::Status::invalid_argument("InstanceNorm: node arity mismatch");
+
+        const auto& shape = node->input(0)->shape();
+        if (!shape.fully_static())
+            return core::Status::shape_error("InstanceNorm: dynamic shape at runtime");
+        if (shape.rank() < 3)
+            return core::Status::shape_error("InstanceNorm: rank < 3");
+        if (node->output(0)->shape() != shape)
+            return core::Status::shape_error("InstanceNorm: input/output shape mismatch");
+
+        const auto N = static_cast<std::size_t>(shape[0]);
+        const auto C = static_cast<std::size_t>(shape[1]);
+        std::size_t spatial = 1;
+        for (std::size_t d = 2; d < shape.rank(); ++d)
+            spatial *= static_cast<std::size_t>(shape[d]);
+        if (spatial == 0)
+            return core::Status::shape_error("InstanceNorm: empty spatial span");
+
+        const float eps =
+            node->has_attr("epsilon") ? node->attr<float>("epsilon") : 1e-5f;
+
+        const auto* x     = static_cast<const float*>(ctx.inputs[0]);
+        const auto* scale = static_cast<const float*>(ctx.inputs[1]);
+        const auto* bias  = static_cast<const float*>(ctx.inputs[2]);
+        auto*       y     = static_cast<float*>(ctx.outputs[0]);
+
+        const std::size_t grain =
+            std::max<std::size_t>(1, 16384 / std::max<std::size_t>(1, spatial));
+        core::parallel_for(N * C, grain, ctx.num_threads,
+            [&](std::size_t lo, std::size_t hi) {
+                for (std::size_t nc = lo; nc < hi; ++nc) {
+                    const std::size_t c    = nc % C;
+                    const std::size_t base = nc * spatial;
+
+                    float mean = 0.0f;
+                    for (std::size_t s = 0; s < spatial; ++s) mean += x[base + s];
+                    mean /= static_cast<float>(spatial);
+
+                    float var = 0.0f;
+                    for (std::size_t s = 0; s < spatial; ++s) {
+                        const float d = x[base + s] - mean;
+                        var += d * d;
+                    }
+                    var /= static_cast<float>(spatial);
+
+                    const float a = scale[c] / std::sqrt(var + eps);
+                    const float b = bias[c] - mean * a;
+                    for (std::size_t s = 0; s < spatial; ++s)
+                        y[base + s] = a * x[base + s] + b;
+                }
+            });
+        return core::Status::make_ok();
+    }
+};
+
+// GroupNorm: statistics per (n, group) over C/G channels x spatial;
+// scale/bias stay per channel. Requires the num_groups attribute.
+
+class GroupNormKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::GroupNorm"; }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.size() < 3 || ctx.outputs.empty())
+            return core::Status::invalid_argument(
+                "GroupNorm: need x, scale, bias and 1 output");
+        const auto* node = ctx.node;
+        if (!node || node->inputs().size() < 3 || node->outputs().empty())
+            return core::Status::invalid_argument("GroupNorm: node arity mismatch");
+        if (!node->has_attr("num_groups"))
+            return core::Status::invalid_argument("GroupNorm: missing 'num_groups' attribute");
+
+        const auto& shape = node->input(0)->shape();
+        if (!shape.fully_static())
+            return core::Status::shape_error("GroupNorm: dynamic shape at runtime");
+        if (shape.rank() < 3)
+            return core::Status::shape_error("GroupNorm: rank < 3");
+        if (node->output(0)->shape() != shape)
+            return core::Status::shape_error("GroupNorm: input/output shape mismatch");
+
+        const auto N = static_cast<std::size_t>(shape[0]);
+        const auto C = static_cast<std::size_t>(shape[1]);
+        std::size_t spatial = 1;
+        for (std::size_t d = 2; d < shape.rank(); ++d)
+            spatial *= static_cast<std::size_t>(shape[d]);
+
+        const auto G = static_cast<std::size_t>(node->attr<int64_t>("num_groups"));
+        if (G == 0 || C % G != 0)
+            return core::Status::shape_error("GroupNorm: C not divisible by num_groups");
+        const std::size_t cg   = C / G;
+        const std::size_t span = cg * spatial;
+        if (span == 0)
+            return core::Status::shape_error("GroupNorm: empty group span");
+
+        const float eps =
+            node->has_attr("epsilon") ? node->attr<float>("epsilon") : 1e-5f;
+
+        const auto* x     = static_cast<const float*>(ctx.inputs[0]);
+        const auto* scale = static_cast<const float*>(ctx.inputs[1]);
+        const auto* bias  = static_cast<const float*>(ctx.inputs[2]);
+        auto*       y     = static_cast<float*>(ctx.outputs[0]);
+
+        const std::size_t grain =
+            std::max<std::size_t>(1, 16384 / std::max<std::size_t>(1, span));
+        core::parallel_for(N * G, grain, ctx.num_threads,
+            [&](std::size_t lo, std::size_t hi) {
+                for (std::size_t ng = lo; ng < hi; ++ng) {
+                    const std::size_t n = ng / G;
+                    const std::size_t g = ng % G;
+                    const std::size_t base = (n * C + g * cg) * spatial;
+
+                    float mean = 0.0f;
+                    for (std::size_t s = 0; s < span; ++s) mean += x[base + s];
+                    mean /= static_cast<float>(span);
+
+                    float var = 0.0f;
+                    for (std::size_t s = 0; s < span; ++s) {
+                        const float d = x[base + s] - mean;
+                        var += d * d;
+                    }
+                    var /= static_cast<float>(span);
+
+                    const float inv = 1.0f / std::sqrt(var + eps);
+                    for (std::size_t ci = 0; ci < cg; ++ci) {
+                        const std::size_t c = g * cg + ci;
+                        const float a = scale[c] * inv;
+                        const float b = bias[c] - mean * a;
+                        float* row = y + base + ci * spatial;
+                        const float* src = x + base + ci * spatial;
+                        for (std::size_t s = 0; s < spatial; ++s)
+                            row[s] = a * src[s] + b;
+                    }
+                }
+            });
+        return core::Status::make_ok();
+    }
+};
+
 } // namespace daedalus::cpu::kernels

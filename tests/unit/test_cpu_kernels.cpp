@@ -1,4 +1,5 @@
 // tests/unit/test_cpu_kernels.cpp
+#include "daedalus/cpu/kernels/conv.hpp"
 #include "daedalus/cpu/kernels/elementwise.hpp"
 #include "daedalus/cpu/kernels/matmul.hpp"
 #include "daedalus/cpu/kernels/normalization.hpp"
@@ -818,6 +819,84 @@ TEST(ParallelExecution, MatMulMatchesSerial) {
 
     for (std::size_t i = 0; i < total; ++i)
         ASSERT_FLOAT_EQ(parallel[i], serial[i]);
+}
+
+TEST(InstanceNormKernel, PerChannelSpatialStats) {
+    graph::Graph g("in");
+    auto* x     = make_value(g, "x", {1, 2, 1, 2});
+    auto* scale = make_value(g, "s", {2});
+    auto* bias  = make_value(g, "b", {2});
+    auto* out   = make_value(g, "o", {1, 2, 1, 2});
+    auto* n = g.create_node(graph::OpCode::InstanceNorm, "in");
+    for (auto* v : {x, scale, bias}) n->add_input(v);
+    n->add_output(out);
+    out->set_producer(n);
+    n->set_attr("epsilon", 0.0f);
+
+    memory::ArenaAllocator arena{1024};
+    float xv[] = {1, 3, 0, 4};
+    float sv[] = {2, 1};
+    float bv[] = {1, 0};
+    float o[4] = {};
+    const void* ips[] = {xv, sv, bv}; void* ops[] = {o};
+    KernelContext ctx{.inputs={ips,3}, .outputs={ops,1}, .node=n, .arena=&arena};
+    InstanceNormKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    EXPECT_NEAR(o[0], -1.f, 1e-5f);  // ch0: mean 2, std 1 -> 2*(-1)+1
+    EXPECT_NEAR(o[1], 3.f, 1e-5f);
+    EXPECT_NEAR(o[2], -1.f, 1e-5f);  // ch1: mean 2, std 2 -> (0-2)/2
+    EXPECT_NEAR(o[3], 1.f, 1e-5f);
+}
+
+TEST(GroupNormKernel, SingleGroupSpansChannels) {
+    graph::Graph g("gn");
+    auto* x     = make_value(g, "x", {1, 2, 1, 2});
+    auto* scale = make_value(g, "s", {2});
+    auto* bias  = make_value(g, "b", {2});
+    auto* out   = make_value(g, "o", {1, 2, 1, 2});
+    auto* n = g.create_node(graph::OpCode::GroupNorm, "gn");
+    for (auto* v : {x, scale, bias}) n->add_input(v);
+    n->add_output(out);
+    out->set_producer(n);
+    n->set_attr("num_groups", int64_t{1});
+    n->set_attr("epsilon", 0.0f);
+
+    memory::ArenaAllocator arena{1024};
+    float xv[] = {1, 3, 0, 4};
+    float sv[] = {1, 1};
+    float bv[] = {0, 0};
+    float o[4] = {};
+    const void* ips[] = {xv, sv, bv}; void* ops[] = {o};
+    KernelContext ctx{.inputs={ips,3}, .outputs={ops,1}, .node=n, .arena=&arena};
+    GroupNormKernel k;
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    const float inv = 1.f / std::sqrt(2.5f);  // mean 2, var 2.5 over all 4
+    EXPECT_NEAR(o[0], -inv, 1e-5f);
+    EXPECT_NEAR(o[1], inv, 1e-5f);
+    EXPECT_NEAR(o[2], -2.f * inv, 1e-5f);
+    EXPECT_NEAR(o[3], 2.f * inv, 1e-5f);
+}
+
+TEST(ConvTransposeKernel, ScatterUpsamples) {
+    graph::Graph g("ct");
+    auto* x   = make_value(g, "x", {1, 1, 2, 2});
+    auto* w   = make_value(g, "w", {1, 1, 2, 2});
+    auto* out = make_value(g, "o", {1, 1, 3, 3});
+    auto* n = g.create_node(graph::OpCode::ConvTranspose, "ct");
+    n->add_input(x); n->add_input(w); n->add_output(out);
+    out->set_producer(n);
+
+    memory::ArenaAllocator arena{1024};
+    float xv[] = {1, 2, 3, 4};
+    float wv[] = {1, 1, 1, 1};
+    float o[9] = {};
+    const void* ips[] = {xv, wv}; void* ops[] = {o};
+    KernelContext ctx{.inputs={ips,2}, .outputs={ops,1}, .node=n, .arena=&arena};
+    ConvTransposeKernel k;
+    ASSERT_TRUE(k.prepare(*n).is_ok());
+    ASSERT_TRUE(k.execute(ctx).is_ok());
+    const float expected[] = {1, 3, 2,  4, 10, 6,  3, 7, 4};
+    for (int i = 0; i < 9; ++i) EXPECT_FLOAT_EQ(o[i], expected[i]);
 }
 
 TEST(SoftmaxKernel, NonLastAxisIsUnimplemented) {

@@ -291,6 +291,74 @@ inline ShapeInferFn concat_shape() {
     };
 }
 
+namespace detail {
+
+struct ConvAttrs {
+    int64_t stride_h = 1, stride_w = 1;
+    int64_t pad_h = 0, pad_w = 0;
+};
+
+inline ConvAttrs conv_attrs(const graph::Node& node) {
+    ConvAttrs a;
+    if (node.has_attr("strides")) {
+        auto s = node.attr<std::vector<int64_t>>("strides");
+        if (s.size() >= 2) { a.stride_h = s[0]; a.stride_w = s[1]; }
+    }
+    if (node.has_attr("pads")) {
+        auto p = node.attr<std::vector<int64_t>>("pads");
+        if (p.size() >= 2) { a.pad_h = p[0]; a.pad_w = p[1]; }
+    }
+    return a;
+}
+
+} // namespace detail
+
+// Conv (NCHW): x [N,C,H,W], w [C_out,C_in,kH,kW]
+//   → [N, C_out, (H + 2p - kH)/s + 1, (W + 2p - kW)/s + 1]
+inline ShapeInferFn conv_shape() {
+    return [](const graph::Node& node,
+              const std::vector<core::Shape>& ins) -> core::Result<std::vector<core::Shape>> {
+        if (ins.size() < 2) return core::Status::shape_error("Conv needs x + weight");
+        const auto& x = ins[0];
+        const auto& w = ins[1];
+        if (x.rank() < 4 || w.rank() < 4)
+            return core::Status::shape_error("Conv: expected 4D tensors");
+        const auto a = detail::conv_attrs(node);
+
+        auto spatial = [&a](int64_t in, int64_t k, bool height) -> int64_t {
+            if (in == core::kDynamic) return core::kDynamic;
+            const int64_t stride = height ? a.stride_h : a.stride_w;
+            const int64_t pad    = height ? a.pad_h : a.pad_w;
+            return (in + 2 * pad - k) / stride + 1;
+        };
+        return std::vector<core::Shape>{core::Shape({
+            x[0], w[0], spatial(x[2], w[2], true), spatial(x[3], w[3], false)})};
+    };
+}
+
+// ConvTranspose (NCHW): x [N,C,H,W], w [C_in,C_out,kH,kW]
+//   → [N, C_out, (H-1)*s - 2p + kH, (W-1)*s - 2p + kW]
+inline ShapeInferFn conv_transpose_shape() {
+    return [](const graph::Node& node,
+              const std::vector<core::Shape>& ins) -> core::Result<std::vector<core::Shape>> {
+        if (ins.size() < 2) return core::Status::shape_error("ConvTranspose needs x + weight");
+        const auto& x = ins[0];
+        const auto& w = ins[1];
+        if (x.rank() < 4 || w.rank() < 4)
+            return core::Status::shape_error("ConvTranspose: expected 4D tensors");
+        const auto a = detail::conv_attrs(node);
+
+        auto spatial = [&a](int64_t in, int64_t k, bool height) -> int64_t {
+            if (in == core::kDynamic) return core::kDynamic;
+            const int64_t stride = height ? a.stride_h : a.stride_w;
+            const int64_t pad    = height ? a.pad_h : a.pad_w;
+            return (in - 1) * stride - 2 * pad + k;
+        };
+        return std::vector<core::Shape>{core::Shape({
+            x[0], w[1], spatial(x[2], w[2], true), spatial(x[3], w[3], false)})};
+    };
+}
+
 // Slice: starts/ends/axes/steps from attributes or constant int64 inputs.
 // Positive steps only; starts/ends are clamped ONNX-style.
 inline ShapeInferFn slice_shape() {

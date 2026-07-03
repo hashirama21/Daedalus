@@ -200,4 +200,124 @@ private:
     int pad_h_    = 0, pad_w_    = 0;
 };
 
+// ---- ConvTransposeKernel ----------------------------------------------------
+// NCHW deconvolution: out[(ih*s - p + kh), (iw*s - p + kw)] += x * w.
+// Weight layout is the ONNX one: [C_in, C_out, kH, kW].
+// groups/dilations other than 1 return Unimplemented.
+
+class ConvTransposeKernel final : public IKernel {
+public:
+    [[nodiscard]] std::string_view name() const noexcept override { return "cpu::ConvTranspose"; }
+
+    [[nodiscard]] core::Status prepare(const graph::Node& node) override {
+        if (node.has_attr("strides")) {
+            auto s = node.attr<std::vector<int64_t>>("strides");
+            if (s.size() >= 2) { stride_h_ = static_cast<int>(s[0]); stride_w_ = static_cast<int>(s[1]); }
+        }
+        if (node.has_attr("pads")) {
+            auto p = node.attr<std::vector<int64_t>>("pads");
+            if (p.size() >= 2) { pad_h_ = static_cast<int>(p[0]); pad_w_ = static_cast<int>(p[1]); }
+        }
+        if (node.has_attr("group") && node.attr<int64_t>("group") != 1)
+            return core::Status::unimplemented("ConvTranspose: group != 1 not supported");
+        if (node.has_attr("dilations")) {
+            for (int64_t d : node.attr<std::vector<int64_t>>("dilations"))
+                if (d != 1)
+                    return core::Status::unimplemented(
+                        "ConvTranspose: dilations != 1 not supported");
+        }
+        return core::Status::make_ok();
+    }
+
+    [[nodiscard]] core::Status execute(const KernelContext& ctx) override {
+        if (ctx.inputs.size() < 2 || ctx.outputs.empty())
+            return core::Status::invalid_argument("ConvTranspose: need input + weight");
+        const auto* node = ctx.node;
+        if (!node || node->inputs().size() < 2 || node->outputs().empty())
+            return core::Status::invalid_argument("ConvTranspose: node arity mismatch");
+
+        const auto& is = node->input(0)->shape();
+        const auto& ws = node->input(1)->shape();
+        const auto& os = node->output(0)->shape();
+        if (is.rank() < 4 || ws.rank() < 4 || os.rank() < 4)
+            return core::Status::shape_error("ConvTranspose: expected 4D tensors");
+        if (!is.fully_static() || !ws.fully_static() || !os.fully_static())
+            return core::Status::shape_error("ConvTranspose: dynamic shape at runtime");
+
+        const int N     = static_cast<int>(is[0]);
+        const int C_in  = static_cast<int>(is[1]);
+        const int H     = static_cast<int>(is[2]);
+        const int W     = static_cast<int>(is[3]);
+        const int C_out = static_cast<int>(ws[1]);
+        const int kH    = static_cast<int>(ws[2]);
+        const int kW    = static_cast<int>(ws[3]);
+        const int oH    = static_cast<int>(os[2]);
+        const int oW    = static_cast<int>(os[3]);
+
+        if (static_cast<int>(ws[0]) != C_in)
+            return core::Status::shape_error("ConvTranspose: weight C_in mismatch");
+        if (oH != (H - 1) * stride_h_ - 2 * pad_h_ + kH ||
+            oW != (W - 1) * stride_w_ - 2 * pad_w_ + kW)
+            return core::Status::shape_error(
+                "ConvTranspose: output shape " + os.to_string() +
+                " does not match strides/pads");
+
+        const auto* x = static_cast<const float*>(ctx.inputs[0]);
+        const auto* w = static_cast<const float*>(ctx.inputs[1]);
+        auto*       y = static_cast<float*>(ctx.outputs[0]);
+
+        auto ne = os.num_elements();
+        std::memset(y, 0, *ne * sizeof(float));
+
+        const std::size_t work_per_channel =
+            static_cast<std::size_t>(C_in) * H * W * kH * kW;
+        const std::size_t grain =
+            std::max<std::size_t>(1, 32768 / std::max<std::size_t>(1, work_per_channel));
+
+        for (int n = 0; n < N; ++n) {
+            const float* x_n = x + static_cast<std::size_t>(n) * C_in * H * W;
+            float*       y_n = y + static_cast<std::size_t>(n) * C_out * oH * oW;
+            core::parallel_for(static_cast<std::size_t>(C_out), grain, ctx.num_threads,
+                [&](std::size_t c0, std::size_t c1) {
+                    for (std::size_t co = c0; co < c1; ++co) {
+                        float* out_c = y_n + co * oH * oW;
+                        for (int ci = 0; ci < C_in; ++ci) {
+                            const float* x_c = x_n + static_cast<std::size_t>(ci) * H * W;
+                            const float* w_c =
+                                w + (static_cast<std::size_t>(ci) * C_out + co) * kH * kW;
+                            for (int ih = 0; ih < H; ++ih) {
+                                for (int iw = 0; iw < W; ++iw) {
+                                    const float v = x_c[ih * W + iw];
+                                    if (v == 0.0f) continue;
+                                    for (int kh = 0; kh < kH; ++kh) {
+                                        const int oh = ih * stride_h_ - pad_h_ + kh;
+                                        if (oh < 0 || oh >= oH) continue;
+                                        for (int kw = 0; kw < kW; ++kw) {
+                                            const int ow = iw * stride_w_ - pad_w_ + kw;
+                                            if (ow < 0 || ow >= oW) continue;
+                                            out_c[oh * oW + ow] += v * w_c[kh * kW + kw];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+        }
+
+        if (ctx.inputs.size() >= 3 && node->inputs().size() >= 3 && ctx.inputs[2]) {
+            const auto* bias = static_cast<const float*>(ctx.inputs[2]);
+            for (int n = 0; n < N; ++n)
+                for (int c = 0; c < C_out; ++c)
+                    for (int i = 0; i < oH * oW; ++i)
+                        y[((n * C_out + c) * oH * oW) + i] += bias[c];
+        }
+        return core::Status::make_ok();
+    }
+
+private:
+    int stride_h_ = 1, stride_w_ = 1;
+    int pad_h_    = 0, pad_w_    = 0;
+};
+
 } // namespace daedalus::cpu::kernels

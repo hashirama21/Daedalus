@@ -32,6 +32,9 @@ ShapeInferenceEngine::ShapeInferenceEngine() {
     fns_[graph::OpCode::Pad]       = pad_shape();
     fns_[graph::OpCode::Gather]    = gather_shape();
     fns_[graph::OpCode::Split]     = split_shape();
+    fns_[graph::OpCode::Conv]            = conv_shape();
+    fns_[graph::OpCode::FusedConvBnRelu] = conv_shape();
+    fns_[graph::OpCode::ConvTranspose]   = conv_transpose_shape();
 }
 
 core::Result<std::vector<core::Shape>>
