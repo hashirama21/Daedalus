@@ -30,7 +30,7 @@ void parallel_for(std::size_t total, std::size_t grain, int num_threads, Fn&& fn
     }
 
     const std::size_t chunk = (total + n - 1) / n;
-    std::vector<std::jthread> workers;
+    std::vector<std::thread> workers;
     workers.reserve(n - 1);
     for (std::size_t t = 1; t < n; ++t) {
         const std::size_t begin = t * chunk;
@@ -39,7 +39,7 @@ void parallel_for(std::size_t total, std::size_t grain, int num_threads, Fn&& fn
         workers.emplace_back([&fn, begin, end] { fn(begin, end); });
     }
     fn(std::size_t{0}, std::min(chunk, total));
-    // jthread joins on destruction
+    for (auto& w : workers) w.join();
 }
 
 } // namespace daedalus::core
